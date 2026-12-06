@@ -1,0 +1,19 @@
+{
+  "Version": 1.0,
+  "Metadata": {
+    "Project": "Rhyme",
+    "Description": "One tick of rubbery grain, played each time the stretch crosses a step."
+  },
+  "Pattern": [
+    {
+      "Event": {
+        "Time": 0.0,
+        "EventType": "HapticTransient",
+        "EventParameters": [
+          { "ParameterID": "HapticIntensity", "ParameterValue": 1.0 },
+          { "ParameterID": "HapticSharpness", "ParameterValue": 0.45 }
+        ]
+      }
+    }
+  ]
+}
