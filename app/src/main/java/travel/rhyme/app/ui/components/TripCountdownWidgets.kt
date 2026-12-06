@@ -116,6 +116,7 @@ private fun DualHorizonCountdown(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
+                modifier = Modifier.weight(1f).padding(end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -257,9 +258,19 @@ private fun BoardingPassCountdown(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 CountryIsoBadge(trip.countryCode)
-                Text(trip.title, style = MaterialTheme.typography.titleMedium, color = RhymeColors.InkPrimary)
+                Text(
+                    trip.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = RhymeColors.InkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
             Box(
                 modifier = Modifier
@@ -301,7 +312,11 @@ private fun BoardingPassCountdown(
             Column(horizontalAlignment = Alignment.End) {
                 Text("GOING HOME", style = MaterialTheme.typography.labelSmall, color = RhymeColors.InkTertiary)
                 Text(
-                    text = if (cd.phase == TripPhase.FLEXIBLE) "${cd.totalTripDays}d trip" else "In ${cd.daysUntilGoingHome} days",
+                    text = when (cd.phase) {
+                        TripPhase.FLEXIBLE -> "${cd.totalTripDays}d trip"
+                        TripPhase.COMPLETED -> "Completed"
+                        else -> "In ${cd.daysUntilGoingHome} days"
+                    },
                     style = MaterialTheme.typography.titleMedium,
                     color = RhymeColors.RhymeBlue
                 )
@@ -340,7 +355,12 @@ private fun MinimalDialCountdown(
                 drawArc(accent, -90f, 360f * progress.coerceIn(0.08f, 1f), false, style = Stroke(stroke, cap = StrokeCap.Round))
             }
             Text(
-                text = if (cd.phase == TripPhase.UPCOMING) "${cd.daysUntilDeparture}d" else "${cd.daysUntilGoingHome}d",
+                text = when (cd.phase) {
+                    TripPhase.UPCOMING -> "${cd.daysUntilDeparture}d"
+                    TripPhase.ON_TRIP -> "D${cd.currentTripDay}"
+                    TripPhase.COMPLETED -> "Done"
+                    TripPhase.FLEXIBLE -> "${cd.totalTripDays}d"
+                },
                 style = MaterialTheme.typography.titleLarge,
                 color = RhymeColors.InkPrimary,
                 fontWeight = FontWeight.ExtraBold
@@ -353,7 +373,14 @@ private fun MinimalDialCountdown(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(trip.destination, style = MaterialTheme.typography.titleMedium, color = RhymeColors.InkPrimary)
+                Text(
+                    trip.destination,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = RhymeColors.InkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                )
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
@@ -365,10 +392,11 @@ private fun MinimalDialCountdown(
                 }
             }
             Text(
-                text = if (cd.phase == TripPhase.UPCOMING) {
-                    "${cd.daysUntilDeparture} days until trip · ${cd.daysUntilGoingHome} days until home"
-                } else {
-                    "Day ${cd.currentTripDay} of ${cd.totalTripDays} · ${cd.daysUntilGoingHome} days until going home"
+                text = when (cd.phase) {
+                    TripPhase.UPCOMING -> "${cd.daysUntilDeparture} days until trip · ${cd.daysUntilGoingHome} days until home"
+                    TripPhase.ON_TRIP -> "Day ${cd.currentTripDay} of ${cd.totalTripDays} · ${cd.daysUntilGoingHome} days until going home"
+                    TripPhase.COMPLETED -> "${cd.totalTripDays}-day trip completed"
+                    TripPhase.FLEXIBLE -> "${cd.totalTripDays} planned days · Flexible dates"
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = RhymeColors.InkSecondary

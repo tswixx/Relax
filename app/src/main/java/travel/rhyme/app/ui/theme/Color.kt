@@ -11,7 +11,9 @@ object RhymeColors {
         private set
 
     fun applyPreset(preset: RelaxThemePreset) {
-        activePreset = preset
+        if (activePreset != preset) {
+            activePreset = preset
+        }
     }
 
     val isDark: Boolean

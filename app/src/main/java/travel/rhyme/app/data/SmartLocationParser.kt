@@ -9,13 +9,15 @@ import kotlin.math.*
 object SmartLocationParser {
 
     fun haversineMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Int {
+        if (abs(lat1 - lat2) < 1e-6 && abs(lon1 - lon2) < 1e-6) return 0
         val r = 6371000.0
         val dLat = Math.toRadians(lat2 - lat1)
         val dLon = Math.toRadians(lon2 - lon1)
-        val a = sin(dLat / 2).pow(2) +
-            cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) * sin(dLon / 2).pow(2)
-        val c = 2 * atan2(sqrt(a), sqrt(1 - a))
-        return (r * c).roundToInt().coerceAtLeast(80)
+        val a = (sin(dLat / 2).pow(2) +
+            cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) * sin(dLon / 2).pow(2))
+            .coerceIn(0.0, 1.0)
+        val c = 2 * atan2(sqrt(a), sqrt(1.0 - a))
+        return (r * c).roundToInt().coerceAtLeast(0)
     }
 
     fun formatMinutesFromMidnight(totalMinutes: Int): String {
@@ -265,11 +267,28 @@ object SmartLocationParser {
         return false
     }
 
+    private val AMBIGUOUS_CITY_WORDS = setOf(
+        "mobile", "split", "nice", "bath", "reading", "best", "most",
+        "tours", "orange", "deal", "sale", "bury", "march", "springs", "young"
+    )
+
     private suspend fun detectRealGeographicContext(
         text: String,
         geoData: BundledGeoData
     ): DestinationOption? {
         val lower = text.lowercase(Locale.US)
+
+        if (Regex("\\bsydney\\b").containsMatchIn(lower) && !lower.contains("nova scotia")) {
+            return DestinationOption(
+                city = "Sydney",
+                subtitle = "Australia",
+                country = "Australia",
+                countryCode = "AU",
+                lat = -33.8688,
+                lng = 151.2093,
+                coverUrl = geoData.countryPhotos["AU"]?.url.orEmpty()
+            )
+        }
 
         // Check hashtags & words against our 3,040 world cities first (prefer longer city names first)
         val cityMatch = geoData.worldCities
@@ -277,14 +296,23 @@ object SmartLocationParser {
             .filter { it.city.length >= 4 }
             .sortedByDescending { it.city.length }
             .firstOrNull { item ->
-                Regex("\\b${Regex.escape(item.city.lowercase(Locale.US))}\\b").containsMatchIn(lower) ||
-                    lower.contains("#${item.city.lowercase(Locale.US).replace(" ", "")}")
+                val cleanCity = item.city.substringBefore(" (").trim()
+                val cityLower = cleanCity.lowercase(Locale.US)
+                if (cityLower.length < 4) return@firstOrNull false
+                val tagForm = "#${cityLower.replace(" ", "")}"
+                if (lower.contains(tagForm)) return@firstOrNull true
+                if (cityLower in AMBIGUOUS_CITY_WORDS) {
+                    Regex("\\b(?:in|visit|visiting|to)\\s+${Regex.escape(cleanCity)}\\b").containsMatchIn(text)
+                } else {
+                    Regex("\\b${Regex.escape(cityLower)}\\b").containsMatchIn(lower)
+                }
             }
 
         if (cityMatch != null) {
+            val cleanCity = cityMatch.city.substringBefore(" (").trim()
             val countryName = GeoAssetsLoader.countryNameForIso2(cityMatch.countryCode)
             return DestinationOption(
-                city = cityMatch.city,
+                city = cleanCity,
                 subtitle = countryName,
                 country = countryName,
                 countryCode = cityMatch.countryCode,
@@ -315,17 +343,25 @@ object SmartLocationParser {
         return null
     }
 
+    private val CAFE_REGEX = Regex("\\b(cafe|café|coffee|espresso|bakery|boulangerie|boulanger|tea\\s*house|matcha|gelato|pastry|roaster|roastery|patisserie)\\b", RegexOption.IGNORE_CASE)
+    private val RESTAURANT_REGEX = Regex("\\b(sushi|ramen|pizza|pasta|bistro|restaurant|steak|steakhouse|tapas|trattoria|osteria|eats|dining|dinner|lunch|brunch|izakaya|taco|tacos|noodle|noodles|kitchen|grill|bbq)\\b", RegexOption.IGNORE_CASE)
+    private val HOTEL_REGEX = Regex("\\b(hotel|palace|resort|hostel|airbnb|ryokan|villa|lodge|boutique\\s+stay|inn)\\b", RegexOption.IGNORE_CASE)
+    private val MUSEUM_REGEX = Regex("\\b(museum|louvre|gallery|exhibition|art\\s+center|art\\s+museum)\\b", RegexOption.IGNORE_CASE)
+    private val PARKS_REGEX = Regex("\\b(park|garden|gardens|terrace|beach|forest|nature|trail|hike|waterfall|lake|mountain|cliff|canyon|coast|viewpoint|lookout)\\b", RegexOption.IGNORE_CASE)
+    private val SHOPPING_REGEX = Regex("\\b(market|mercato|shop|shopping|boutique|mall|bazaar|vintage|store|arcade)\\b", RegexOption.IGNORE_CASE)
+    private val BAR_REGEX = Regex("\\b(bar|pub|rooftop|club|wine\\s*bar|cocktail|cocktails|speakeasy|brewery|tavern)\\b", RegexOption.IGNORE_CASE)
+    private val AIRPORT_REGEX = Regex("\\b(airport|terminal|aerodrome)\\b", RegexOption.IGNORE_CASE)
+
     fun inferCategory(text: String): SpotCategory {
-        val l = text.lowercase(Locale.US)
         return when {
-            listOf("cafe", "café", "coffee", "espresso", "bakery", "boulanger", "tea", "matcha", "gelato", "pastry", "roaster").any { l.contains(it) } -> SpotCategory.CAFE
-            listOf("sushi", "ramen", "pizza", "pasta", "bistro", "restaurant", "steak", "tapas", "trattoria", "eats", "food", "dining", "izakaya", "taco", "noodle", "kitchen").any { l.contains(it) } -> SpotCategory.RESTAURANT
-            listOf("hotel", "palace", "inn", "resort", "hostel", "airbnb", "stay", "ryokan", "villa", "lodge").any { l.contains(it) } -> SpotCategory.HOTEL
-            listOf("museum", "louvre", "gallery", "exhibition", "art ").any { l.contains(it) } -> SpotCategory.MUSEUM
-            listOf("park", "garden", "terrace", "beach", "forest", "nature", "trail", "hike", "waterfall", "lake", "mountain", "cliff", "canyon", "coast").any { l.contains(it) } -> SpotCategory.PARKS
-            listOf("market", "mercato", "shop", "boutique", "mall", "bazaar", "vintage", "store").any { l.contains(it) } -> SpotCategory.SHOPPING
-            listOf("bar", "pub", "rooftop", "club", "wine", "cocktail", "speakeasy", "brewery").any { l.contains(it) } -> SpotCategory.BAR
-            listOf("airport", "terminal").any { l.contains(it) } -> SpotCategory.AIRPORT
+            RESTAURANT_REGEX.containsMatchIn(text) -> SpotCategory.RESTAURANT
+            CAFE_REGEX.containsMatchIn(text) -> SpotCategory.CAFE
+            HOTEL_REGEX.containsMatchIn(text) -> SpotCategory.HOTEL
+            MUSEUM_REGEX.containsMatchIn(text) -> SpotCategory.MUSEUM
+            PARKS_REGEX.containsMatchIn(text) -> SpotCategory.PARKS
+            SHOPPING_REGEX.containsMatchIn(text) -> SpotCategory.SHOPPING
+            BAR_REGEX.containsMatchIn(text) -> SpotCategory.BAR
+            AIRPORT_REGEX.containsMatchIn(text) -> SpotCategory.AIRPORT
             else -> SpotCategory.ATTRACTIONS
         }
     }
@@ -383,10 +419,16 @@ object SmartLocationParser {
         preferredTransport: TransportMode
     ): TripDay {
         val spots = day.stops.mapNotNull { spotMap[it.spotId] }
-        if (spots.size <= 1) return day
-        val ordered = twoOptOrder(nearestNeighborOrder(spots))
-        return day.copy(
-            stops = buildStopsTimeline(ordered, day.startHour, day.startMinute, preferredTransport)
+        if (spots.isEmpty()) return day
+        val existingBySpotId = day.stops.associateBy { it.spotId }
+        val ordered = if (spots.size == 1) spots else twoOptOrder(nearestNeighborOrder(spots))
+        val reorderedStops = ordered.map { sp ->
+            existingBySpotId[sp.id] ?: TripStop(spotId = sp.id, durationMinutes = sp.defaultDurationMinutes)
+        }
+        return recomputeDayTimeline(
+            day = day.copy(stops = reorderedStops),
+            spotMap = spotMap,
+            preferredTransport = preferredTransport
         )
     }
 

@@ -45,6 +45,7 @@ fun InteractiveGlobeCanvas(
     ) {
         val baseRadius = min(size.width, size.height) * 0.44f
         val radius = baseRadius * zoomFactor
+        if (size.width <= 1f || size.height <= 1f || radius <= 1f) return@Canvas
         val cx = size.width / 2f
         val cy = size.height / 2f
         val centerOrigin = Offset(cx, cy)
@@ -156,8 +157,14 @@ fun InteractiveGlobeCanvas(
                         } else {
                             reusablePath.lineTo(px, py)
                         }
-                    } else {
-                        started = false
+                    } else if (started) {
+                        // Clamp horizon-crossing vertices smoothly onto the sphere limb so rings never tear across interiors
+                        val dx = px - cx
+                        val dy = py - cy
+                        val len = hypot(dx, dy).coerceAtLeast(0.001f)
+                        val limbX = cx + (dx / len) * radius
+                        val limbY = cy + (dy / len) * radius
+                        reusablePath.lineTo(limbX, limbY)
                     }
                     i += 2
                 }
@@ -176,15 +183,17 @@ fun InteractiveGlobeCanvas(
             }
         }
 
-        // Great-circle Flight Arcs
+        // Great-circle / shortest-longitude Flight Arcs (handles Pacific antimeridian cleanly)
         for (flight in flights) {
             val arcPath = Path()
             var started = false
-            val segments = 36
+            val segments = 40
+            val dLon = ((flight.toLng - flight.fromLng + 540.0) % 360.0) - 180.0
             for (s in 0..segments) {
                 val frac = s / segments.toDouble()
-                val iLat = flight.fromLat + (flight.toLat - flight.fromLat) * frac + sin(frac * PI) * 8.0
-                val iLon = flight.fromLng + (flight.toLng - flight.fromLng) * frac
+                val iLat = (flight.fromLat + (flight.toLat - flight.fromLat) * frac + sin(frac * PI) * 7.0)
+                    .coerceIn(-89.0, 89.0)
+                val iLon = flight.fromLng + dLon * frac
                 val (px, py, z) = project(iLon, iLat)
                 if (z > 0.02) {
                     if (!started) {

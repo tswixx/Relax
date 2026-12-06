@@ -47,7 +47,8 @@ fun TripsScreen(
     onDuplicateTrip: (String) -> Unit,
     onDeleteTrip: (String) -> Unit,
     onLoadStarterPack: () -> Unit,
-    onOpenPassportTab: () -> Unit
+    onOpenPassportTab: () -> Unit,
+    onShowToast: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     var showJoinDialog by remember { mutableStateOf(false) }
@@ -199,7 +200,11 @@ fun TripsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
                         Box(
                             modifier = Modifier
                                 .size(40.dp)
@@ -386,7 +391,11 @@ fun TripsScreen(
                                 "Join my \"${trip.title}\" (${trip.destination}) on Relax!\n\nPaste this code in Relax → Join Code:\n$fullCode"
                             )
                         }
-                        context.startActivity(Intent.createChooser(send, "Share Trip Code"))
+                        runCatching {
+                            context.startActivity(Intent.createChooser(send, "Share Trip Code"))
+                        }.onFailure {
+                            onShowToast("Could not open share sheet")
+                        }
                     }
                     "duplicate" -> onDuplicateTrip(trip.id)
                     "delete" -> onDeleteTrip(trip.id)

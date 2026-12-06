@@ -48,6 +48,7 @@ fun SpotsScreen(
     importHistory: List<ImportHistoryEntry>,
     selectedListId: String?,
     mapStyle: MapTileStyle,
+    useMetricUnits: Boolean = true,
     onMapStyleChange: (MapTileStyle) -> Unit,
     onLongPressMapLocation: (Double, Double, String?) -> Unit,
     onOpenList: (String?) -> Unit,
@@ -69,6 +70,7 @@ fun SpotsScreen(
             list = openList,
             listSpots = spots.filter { openList.id in it.listIds },
             mapStyle = mapStyle,
+            useMetricUnits = useMetricUnits,
             onMapStyleChange = onMapStyleChange,
             onLongPressMapLocation = { lat, lng -> onLongPressMapLocation(lat, lng, openList.id) },
             onBack = { onOpenList(null) },
@@ -115,7 +117,10 @@ fun SpotsScreen(
         isSearchingWorldwide = false
     }
 
-    val unsortedSpots = remember(spots) { spots.filter { it.isUnsorted || it.listIds.isEmpty() } }
+    val validListIds = remember(lists) { lists.map { it.id }.toSet() }
+    val unsortedSpots = remember(spots, validListIds) {
+        spots.filter { it.isUnsorted || it.listIds.none { id -> id in validListIds } }
+    }
 
     val filteredSpots = remember(spots, searchQuery, sortOrder) {
         val base = spots.filter {
@@ -139,6 +144,7 @@ fun SpotsScreen(
             onMapStyleChange = onMapStyleChange,
             onSpotClick = onSpotClick,
             onLongPressMapLocation = { lat, lng -> onLongPressMapLocation(lat, lng, null) },
+            useMetricUnits = useMetricUnits,
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(if (isSheetExpanded) 0.25f else 0.46f)
@@ -302,7 +308,7 @@ fun SpotsScreen(
                             }
                         }
                     }
-                    items(worldwideSearchResults, key = { it.id }) { globalSpot ->
+                    items(worldwideSearchResults, key = { "global_${it.id}" }) { globalSpot ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -370,7 +376,7 @@ fun SpotsScreen(
                                             Icon(
                                                 painter = painterResource(R.drawable.ic_auto_sort),
                                                 contentDescription = null,
-                                                tint = Color.Unspecified,
+                                                tint = RhymeColors.RhymeBlue,
                                                 modifier = Modifier.size(20.dp)
                                             )
                                         }
@@ -418,7 +424,7 @@ fun SpotsScreen(
                             }
                         }
 
-                        items(folders, key = { it.id }) { folder ->
+                        items(folders, key = { "folder_${it.id}" }) { folder ->
                             val folderLists = lists.filter { it.folderId == folder.id }
                             Column(
                                 modifier = Modifier
@@ -437,7 +443,7 @@ fun SpotsScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Icon(painter = painterResource(R.drawable.ic_folder_closed), contentDescription = null, tint = Color.Unspecified, modifier = Modifier.size(20.dp))
+                                        Icon(painter = painterResource(R.drawable.ic_folder_closed), contentDescription = null, tint = RhymeColors.RhymeBlue, modifier = Modifier.size(20.dp))
                                         Text(folder.name, style = MaterialTheme.typography.titleSmall, color = RhymeColors.InkPrimary)
                                         Text("(${folderLists.size})", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkTertiary)
                                     }
@@ -463,8 +469,9 @@ fun SpotsScreen(
                             }
                         }
 
-                        val standaloneLists = lists.filter { it.folderId == null }
-                        items(standaloneLists, key = { it.id }) { spotList ->
+                        val validFolderIds = folders.map { it.id }.toSet()
+                        val standaloneLists = lists.filter { it.folderId == null || it.folderId !in validFolderIds }
+                        items(standaloneLists, key = { "list_${it.id}" }) { spotList ->
                             val count = spots.count { spotList.id in it.listIds }
                             SpotListCardRow(
                                 list = spotList,
@@ -531,7 +538,7 @@ fun SpotsScreen(
                                 )
                             }
                         }
-                        items(unsortedSpots, key = { it.id }) { spot ->
+                        items(unsortedSpots, key = { "unsorted_${it.id}" }) { spot ->
                             SpotRowItem(spot = spot, onClick = { onSpotClick(spot) })
                         }
                     }
@@ -547,7 +554,7 @@ fun SpotsScreen(
                                 )
                             }
                         }
-                        items(importHistory, key = { it.id }) { item ->
+                        items(importHistory, key = { "hist_${it.id}" }) { item ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -598,13 +605,9 @@ fun SpotsScreen(
                             val sortedByProximity = filteredSpots.sortedBy {
                                 SmartLocationParser.haversineMeters(anchorSpot.lat, anchorSpot.lng, it.lat, it.lng)
                             }
-                            items(sortedByProximity, key = { it.id }) { spot ->
+                            items(sortedByProximity, key = { "near_${it.id}" }) { spot ->
                                 val meters = if (spot.id == anchorSpot.id) 0 else SmartLocationParser.haversineMeters(anchorSpot.lat, anchorSpot.lng, spot.lat, spot.lng)
-                                val distTxt = when {
-                                    meters == 0 -> "Anchor"
-                                    meters >= 1000 -> "${meters / 1000} km"
-                                    else -> "${meters}m"
-                                }
+                                val distTxt = if (meters == 0) "Anchor" else UnitFormatters.formatMeters(meters, useMetricUnits)
                                 SpotRowItem(spot = spot, trailingBadge = distTxt, onClick = { onSpotClick(spot) })
                             }
                         }
@@ -629,7 +632,7 @@ fun SpotsScreen(
                                 }
                             }
                         }
-                        items(filteredSpots, key = { it.id }) { spot ->
+                        items(filteredSpots, key = { "saved_${it.id}" }) { spot ->
                             SpotRowItem(spot = spot, onClick = { onSpotClick(spot) })
                         }
                     }
@@ -884,6 +887,7 @@ private fun ListDetailView(
     list: SpotList,
     listSpots: List<Spot>,
     mapStyle: MapTileStyle,
+    useMetricUnits: Boolean = true,
     onMapStyleChange: (MapTileStyle) -> Unit,
     onLongPressMapLocation: (Double, Double) -> Unit,
     onBack: () -> Unit,
@@ -926,6 +930,7 @@ private fun ListDetailView(
             onMapStyleChange = onMapStyleChange,
             onSpotClick = onSpotClick,
             onLongPressMapLocation = onLongPressMapLocation,
+            useMetricUnits = useMetricUnits,
             showRecenterButton = true,
             modifier = Modifier
                 .fillMaxWidth()
@@ -1160,7 +1165,11 @@ private fun ListDetailView(
                                     "Import my \"${list.name}\" list (${listSpots.size} spots) in Relax!\n\nLink: $deepLink\n\nCode:\n$shareCode"
                                 )
                             }
-                            context.startActivity(Intent.createChooser(send, "Share Relax List"))
+                            runCatching {
+                                context.startActivity(Intent.createChooser(send, "Share Relax List"))
+                            }.onFailure {
+                                onShowToast("Could not open share sheet")
+                            }
                         },
                         shape = RoundedCornerShape(18.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = RhymeColors.RhymeBlue),

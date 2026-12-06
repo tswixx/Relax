@@ -52,7 +52,7 @@ import java.util.UUID
 private data class PassportTabItem(
     val key: String,
     val label: String,
-    @DrawableRes val iconRes: Int
+    @param:DrawableRes val iconRes: Int
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -233,11 +233,7 @@ fun PassportProfileScreen(
                         .height(265.dp)
                 )
 
-                val distDisplay = if (profile.useMetricUnits) {
-                    "${totalDistanceKm / 1000}k km"
-                } else {
-                    "${((totalDistanceKm * 0.621371).toInt()) / 1000}k mi"
-                }
+                val distDisplay = UnitFormatters.formatTotalDistanceCompact(totalDistanceKm, profile.useMetricUnits)
 
                 Row(
                     modifier = Modifier
@@ -541,7 +537,11 @@ fun PassportProfileScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("My Flights", style = MaterialTheme.typography.titleLarge, color = RhymeColors.InkPrimary)
+                        Text(
+                            "My Flights",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = if (ultravioletMode) Color.White else RhymeColors.InkPrimary
+                        )
                         Button(
                             onClick = { showAddFlightSheet = true },
                             shape = RoundedCornerShape(18.dp),
@@ -611,7 +611,11 @@ fun PassportProfileScreen(
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Icon(painter = painterResource(R.drawable.ic_flight_plane), contentDescription = null, tint = RhymeColors.RhymeBlue)
                                 Text("Nonstop · ${fl.durationText}", style = MaterialTheme.typography.labelSmall, color = RhymeColors.InkSecondary)
-                                Text("${fl.distanceKm} km", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkTertiary)
+                                Text(
+                                    UnitFormatters.formatDistanceKm(fl.distanceKm.toDouble(), profile.useMetricUnits),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = RhymeColors.InkTertiary
+                                )
                             }
 
                             Column(horizontalAlignment = Alignment.End) {
@@ -771,12 +775,21 @@ fun PassportProfileScreen(
                             OutlinedButton(
                                 onClick = {
                                     val jsonPayload = onExportBackupJson()
-                                    val send = Intent(Intent.ACTION_SEND).apply {
-                                        type = "application/json"
-                                        putExtra(Intent.EXTRA_SUBJECT, "Relax JSON Backup ($displayTitle)")
-                                        putExtra(Intent.EXTRA_TEXT, jsonPayload)
+                                    if (jsonPayload.toByteArray(Charsets.UTF_8).size > 400_000) {
+                                        val cleanHandle = profile.handle.removePrefix("@").ifBlank { "traveller" }
+                                        saveBackupLauncher.launch("relax_backup_${cleanHandle}.json")
+                                    } else {
+                                        val send = Intent(Intent.ACTION_SEND).apply {
+                                            type = "application/json"
+                                            putExtra(Intent.EXTRA_SUBJECT, "Relax JSON Backup ($displayTitle)")
+                                            putExtra(Intent.EXTRA_TEXT, jsonPayload)
+                                        }
+                                        runCatching {
+                                            context.startActivity(Intent.createChooser(send, "Share Relax JSON Backup"))
+                                        }.onFailure {
+                                            onShowToast("Could not open share sheet; use Export File instead")
+                                        }
                                     }
-                                    context.startActivity(Intent.createChooser(send, "Share Relax JSON Backup"))
                                 },
                                 shape = RoundedCornerShape(18.dp),
                                 modifier = Modifier.weight(1f)
@@ -1156,8 +1169,12 @@ private fun AddFlightModalSheet(
 ) {
     var fromSearch by remember { mutableStateOf("") }
     var toSearch by remember { mutableStateOf("") }
-    var selectedFrom by remember { mutableStateOf<AirportAsset?>(geoData.airports.firstOrNull { it.iata == "JFK" }) }
-    var selectedTo by remember { mutableStateOf<AirportAsset?>(geoData.airports.firstOrNull { it.iata == "HND" || it.iata == "NRT" }) }
+    var selectedFrom by remember(geoData.airports.size) {
+        mutableStateOf(geoData.airports.firstOrNull { it.iata == "JFK" })
+    }
+    var selectedTo by remember(geoData.airports.size) {
+        mutableStateOf(geoData.airports.firstOrNull { it.iata == "HND" || it.iata == "NRT" })
+    }
     var pickingOrigin by remember { mutableStateOf<Boolean?>(null) }
     var flightNum by remember { mutableStateOf("") }
     var depDate by remember { mutableStateOf(LocalDate.now().plusDays(14)) }
@@ -1274,13 +1291,19 @@ private fun AddFlightModalSheet(
             }
 
             RhymePrimaryPillButton(
-                text = "Plot Flight on Globe",
-                enabled = selectedFrom != null && selectedTo != null,
+                text = if (selectedFrom != null && selectedTo != null && selectedFrom?.iata == selectedTo?.iata) {
+                    "Pick Different Origin & Destination"
+                } else {
+                    "Plot Flight on Globe"
+                },
+                enabled = selectedFrom != null && selectedTo != null && selectedFrom?.iata != selectedTo?.iata,
                 backgroundColor = RhymeColors.RhymeBlue,
                 onClick = {
                     val fAp = selectedFrom ?: return@RhymePrimaryPillButton
                     val tAp = selectedTo ?: return@RhymePrimaryPillButton
-                    val prefix = flightNum.takeWhile { it.isLetter() }.take(2).uppercase(Locale.US)
+                    if (fAp.iata == tAp.iata) return@RhymePrimaryPillButton
+                    val prefix = Regex("^([A-Z0-9]{2})(?:\\s*|-)?\\d+").find(flightNum.trim())?.groupValues?.getOrNull(1)
+                        ?: flightNum.takeWhile { it.isLetterOrDigit() }.take(2).uppercase(Locale.US)
                     val airline = geoData.airlines.firstOrNull { it.iata.equals(prefix, true) }
 
                     val fLat = if (fAp.lat != 0.0) fAp.lat else (geoData.countryPhotos[fAp.country]?.lat ?: 40.6413)

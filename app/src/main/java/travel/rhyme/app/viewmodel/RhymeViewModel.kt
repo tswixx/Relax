@@ -18,6 +18,7 @@ import travel.rhyme.app.data.*
 import travel.rhyme.app.model.*
 import travel.rhyme.app.ui.theme.RhymeColors
 import travel.rhyme.app.widget.RelaxCountdownWidgetReceiver
+import java.net.URI
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -38,17 +39,15 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
     }
     private val stateKey = stringPreferencesKey("persisted_json")
 
+    private val _isHydrated = MutableStateFlow(false)
+    val isHydrated: StateFlow<Boolean> = _isHydrated.asStateFlow()
+    private val pendingPostHydrationActions = mutableListOf<() -> Unit>()
+
     private val _appState = MutableStateFlow(SeedCatalog.buildInitialState())
     val appState: StateFlow<PersistedAppState> = _appState.asStateFlow()
 
     private val _geoData = MutableStateFlow(BundledGeoData())
     val geoData: StateFlow<BundledGeoData> = _geoData.asStateFlow()
-
-    private val _liveSocialReels = MutableStateFlow<List<ExploreReel>>(emptyList())
-    val liveSocialReels: StateFlow<List<ExploreReel>> = _liveSocialReels.asStateFlow()
-
-    private val _isLoadingReels = MutableStateFlow(false)
-    val isLoadingReels: StateFlow<Boolean> = _isLoadingReels.asStateFlow()
 
     private val _activeTab = MutableStateFlow(AppMainTab.TRIPS)
     val activeTab: StateFlow<AppMainTab> = _activeTab.asStateFlow()
@@ -85,41 +84,172 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch {
             val context = getApplication<Application>()
-            val prefs = context.relaxDataStore.data.firstOrNull()
+            val prefs = runCatching { context.relaxDataStore.data.firstOrNull() }.getOrNull()
             val savedJson = prefs?.get(stateKey)
             if (!savedJson.isNullOrBlank()) {
                 runCatching {
                     json.decodeFromString<PersistedAppState>(savedJson)
                 }.onSuccess { restored ->
-                    RhymeColors.applyPreset(restored.profile.themePreset)
-                    _appState.value = restored
-                    RelaxCountdownWidgetReceiver.syncTripsToWidget(context, restored.trips)
+                    val migrated = backfillSavedInputsIfNeeded(restored)
+                    RhymeColors.applyPreset(migrated.profile.themePreset)
+                    _appState.value = migrated
+                    RelaxCountdownWidgetReceiver.syncTripsToWidget(context, migrated.trips)
                 }
             }
+            _isHydrated.value = true
+
+            val queued = synchronized(pendingPostHydrationActions) {
+                pendingPostHydrationActions.toList().also { pendingPostHydrationActions.clear() }
+            }
+            queued.forEach { action -> action() }
+
+            // Single serialized collector so concurrent state updates never race when writing DataStore
+            _appState
+                .drop(1)
+                .collectLatest { latestState ->
+                    runCatching {
+                        val serialized = withContext(Dispatchers.Default) {
+                            json.encodeToString(latestState)
+                        }
+                        context.relaxDataStore.edit { editPrefs ->
+                            editPrefs[stateKey] = serialized
+                        }
+                    }
+                }
         }
         viewModelScope.launch {
             _geoData.value = GeoAssetsLoader.load(getApplication())
         }
-        refreshSocialVideos()
+    }
+
+    private fun runWhenHydrated(block: () -> Unit) {
+        if (_isHydrated.value) {
+            block()
+        } else {
+            synchronized(pendingPostHydrationActions) {
+                if (_isHydrated.value) block() else pendingPostHydrationActions.add(block)
+            }
+        }
     }
 
     private fun updateAndPersist(transform: (PersistedAppState) -> PersistedAppState) {
-        val updated = transform(_appState.value)
+        var latest: PersistedAppState? = null
+        _appState.update { current ->
+            transform(current).also { latest = it }
+        }
+        val updated = latest ?: _appState.value
         RhymeColors.applyPreset(updated.profile.themePreset)
-        _appState.value = updated
         _selectedSpot.value?.let { sel ->
             _selectedSpot.value = updated.spots.find { it.id == sel.id }
         }
-        val ctx = getApplication<Application>()
-        RelaxCountdownWidgetReceiver.syncTripsToWidget(ctx, updated.trips)
-        viewModelScope.launch {
-            runCatching {
-                val serialized = json.encodeToString(updated)
-                ctx.relaxDataStore.edit { prefs ->
-                    prefs[stateKey] = serialized
+        RelaxCountdownWidgetReceiver.syncTripsToWidget(getApplication(), updated.trips)
+    }
+
+    /**
+     * Ensures any videos, links, notes, or custom reels the user previously added before `savedInputs`
+     * existed are seamlessly present in their personal Saved Vault.
+     */
+    private fun backfillSavedInputsIfNeeded(state: PersistedAppState): PersistedAppState {
+        val existingUrls = state.savedInputs.mapNotNull { it.originalUrl.takeIf { u -> u.isNotBlank() } }.toMutableSet()
+        val existingIds = state.savedInputs.map { it.id }.toMutableSet()
+        val additions = mutableListOf<SavedInputItem>()
+
+        // 1. User-saved or custom reels
+        for (reel in state.reels) {
+            val migId = "mig_reel_${reel.id}"
+            if (migId in existingIds) continue
+            if (reel.originalPostUrl.isNotBlank() && reel.originalPostUrl in existingUrls) continue
+            val isVid = reel.videoStreamUrl.isNotBlank() ||
+                reel.sourcePlatform.equals("TikTok", true) ||
+                reel.sourcePlatform.equals("YouTube", true) ||
+                reel.sourcePlatform.equals("Instagram", true)
+            additions.add(
+                SavedInputItem(
+                    id = migId,
+                    kind = if (isVid) SavedInputKind.VIDEO else SavedInputKind.SOCIAL_POST,
+                    sourceType = when {
+                        reel.sourcePlatform.contains("tiktok", true) -> SourceType.TIKTOK
+                        reel.sourcePlatform.contains("instagram", true) -> SourceType.INSTAGRAM
+                        reel.sourcePlatform.contains("youtube", true) -> SourceType.YOUTUBE
+                        else -> SourceType.WEB
+                    },
+                    title = reel.caption.lineSequence().firstOrNull()?.take(80)?.ifBlank { "Saved Video" } ?: "Saved Video",
+                    captionOrBody = reel.caption,
+                    originalUrl = reel.originalPostUrl,
+                    videoStreamUrl = reel.videoStreamUrl,
+                    thumbnailOrImageUri = reel.coverUrl,
+                    authorOrDomain = reel.creatorHandle,
+                    city = reel.city.takeUnless { it.equals("Worldwide", true) }.orEmpty(),
+                    country = reel.country.takeUnless { it.equals("Explore", true) }.orEmpty(),
+                    countryCode = reel.countryCode,
+                    spotIds = reel.spotIds
+                )
+            )
+            if (reel.originalPostUrl.isNotBlank()) existingUrls.add(reel.originalPostUrl)
+            existingIds.add(migId)
+        }
+
+        // 2. Spots with an imported sourceUrl not yet represented
+        state.spots
+            .filter { it.sourceUrl.isNotBlank() && it.sourceUrl !in existingUrls }
+            .groupBy { it.sourceUrl }
+            .forEach { (url, groupSpots) ->
+                val lead = groupSpots.first()
+                val kind = inferSavedKind(lead.sourceType, url, "")
+                val matchingTrip = state.trips.firstOrNull { t ->
+                    val tIds = (t.days.flatMap { d -> d.stops.map { s -> s.spotId } } + t.unplannedSpotIds).toSet()
+                    groupSpots.any { it.id in tIds }
                 }
+                additions.add(
+                    SavedInputItem(
+                        id = "mig_src_${url.hashCode()}",
+                        kind = kind,
+                        sourceType = lead.sourceType,
+                        title = lead.sourceTitle.ifBlank { lead.name },
+                        captionOrBody = groupSpots.joinToString(" · ") { it.name },
+                        originalUrl = url,
+                        thumbnailOrImageUri = lead.imageUrl,
+                        authorOrDomain = domainFromUrl(url).ifBlank { lead.sourceType.displayName },
+                        city = lead.city,
+                        country = lead.country,
+                        countryCode = lead.countryCode,
+                        tripId = matchingTrip?.id,
+                        spotIds = groupSpots.map { it.id },
+                        createdAt = lead.createdAt
+                    )
+                )
+                existingUrls.add(url)
+            }
+
+        // 3. Trip notes entered during Trip Wizard
+        for (trip in state.trips) {
+            val migTripNoteId = "mig_tripnote_${trip.id}"
+            if (trip.tripNotes.isNotBlank() && migTripNoteId !in existingIds &&
+                state.savedInputs.none { it.tripId == trip.id && it.captionOrBody == trip.tripNotes }
+            ) {
+                additions.add(
+                    SavedInputItem(
+                        id = migTripNoteId,
+                        kind = SavedInputKind.NOTE,
+                        sourceType = SourceType.NOTES,
+                        title = "${trip.title} · Trip Notes",
+                        captionOrBody = trip.tripNotes,
+                        thumbnailOrImageUri = trip.coverUrl,
+                        authorOrDomain = trip.destination,
+                        city = trip.destination,
+                        country = trip.country,
+                        countryCode = trip.countryCode,
+                        tripId = trip.id,
+                        createdAt = trip.createdAt
+                    )
+                )
+                existingIds.add(migTripNoteId)
             }
         }
+
+        return if (additions.isEmpty()) state else state.copy(
+            savedInputs = (state.savedInputs + additions).sortedByDescending { it.createdAt }
+        )
     }
 
     fun selectTab(tab: AppMainTab) {
@@ -147,17 +277,32 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun handleIncomingShareText(sharedText: String) {
-        // Check if shared text is a functional Relax Share Code (RLXT- / RLXL-)!
-        if (sharedText.contains("RLXT-") || sharedText.contains("RLXL-") || sharedText.contains("relax://join")) {
-            if (importShareCode(sharedText)) return
+        runWhenHydrated {
+            if (sharedText.contains("RLXT-") || sharedText.contains("RLXL-") || sharedText.contains("relax://join")) {
+                if (importShareCode(sharedText)) return@runWhenHydrated
+            }
+            _pendingSharedText.value = sharedText
+            if (_appState.value.profile.isLoggedIn && _appState.value.profile.hasCompletedOnboarding) {
+                _showAddImportSheet.value = true
+            }
         }
-        _pendingSharedText.value = sharedText
-        _showAddImportSheet.value = true
     }
 
     fun handleIncomingShareImages(uris: List<Uri>) {
-        _pendingSharedImageUris.value = uris
-        _showAddImportSheet.value = true
+        runWhenHydrated {
+            _pendingSharedImageUris.value = uris
+            if (_appState.value.profile.isLoggedIn && _appState.value.profile.hasCompletedOnboarding) {
+                _showAddImportSheet.value = true
+            }
+        }
+    }
+
+    fun handleIncomingDeepLinkCode(codeParam: String) {
+        runWhenHydrated {
+            if (!importShareCode(codeParam)) {
+                showToast("Invalid or expired Relax share link")
+            }
+        }
     }
 
     fun consumePendingSharedText() {
@@ -181,6 +326,14 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
         _showConfetti.value = false
     }
 
+    private fun resetTransientNavigation() {
+        _selectedTripId.value = null
+        _selectedListId.value = null
+        _selectedSpot.value = null
+        _showCreateTripWizard.value = false
+        _showAddImportSheet.value = false
+    }
+
     // ---- Simple Local Login, Actual Join Date, Themes & JSON Backup ----
     fun loginSimple(displayName: String, handle: String, homeCity: String = "") {
         val now = System.currentTimeMillis()
@@ -201,10 +354,14 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
                 )
             )
         }
+        if (!_pendingSharedText.value.isNullOrBlank() || _pendingSharedImageUris.value.isNotEmpty()) {
+            _showAddImportSheet.value = true
+        }
         showToast("Welcome to Relax, ${displayName.trim().ifBlank { "Traveller" }}!")
     }
 
     fun signOut() {
+        resetTransientNavigation()
         updateAndPersist { state ->
             state.copy(profile = state.profile.copy(isLoggedIn = false))
         }
@@ -214,10 +371,31 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
     fun loadOptionalStarterInspiration() {
         updateAndPersist { state ->
             val (starterSpots, starterLists, starterTrips) = SeedCatalog.buildOptionalStarterPack(state.profile.displayName)
+            val starterTrip = starterTrips.firstOrNull()
+            val sampleSavedNote = if (starterTrip != null && state.savedInputs.none { it.id == "starter_kyoto_note" }) {
+                listOf(
+                    SavedInputItem(
+                        id = "starter_kyoto_note",
+                        kind = SavedInputKind.NOTE,
+                        sourceType = SourceType.NOTES,
+                        title = "Kyoto Saved cafés & temple notes",
+                        captionOrBody = "Morning espresso at Weekenders Coffee Tominokoji, stroll Nishiki Market before noon, golden hour at Kiyomizu-dera & Fushimi Inari.",
+                        thumbnailOrImageUri = starterTrip.coverUrl,
+                        authorOrDomain = "Kyoto, Japan",
+                        city = "Kyoto",
+                        country = "Japan",
+                        countryCode = "JP",
+                        tripId = starterTrip.id,
+                        spotIds = starterSpots.map { it.id }
+                    )
+                )
+            } else emptyList()
+
             state.copy(
                 spots = (starterSpots + state.spots).distinctBy { it.id },
                 lists = (starterLists + state.lists).distinctBy { it.id },
                 trips = (starterTrips + state.trips).distinctBy { it.id },
+                savedInputs = sampleSavedNote + state.savedInputs,
                 profile = state.profile.copy(
                     visitedCountryCodes = (state.profile.visitedCountryCodes + "JP").distinct()
                 )
@@ -294,11 +472,13 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
+        resetTransientNavigation()
         val now = System.currentTimeMillis()
         updateAndPersist {
-            parsed.copy(
-                profile = parsed.profile.copy(
-                    joinedAtEpochMillis = if (parsed.profile.joinedAtEpochMillis > 0L) parsed.profile.joinedAtEpochMillis else now,
+            val hydrated = backfillSavedInputsIfNeeded(parsed)
+            hydrated.copy(
+                profile = hydrated.profile.copy(
+                    joinedAtEpochMillis = if (hydrated.profile.joinedAtEpochMillis > 0L) hydrated.profile.joinedAtEpochMillis else now,
                     isLoggedIn = true,
                     hasCompletedOnboarding = true
                 )
@@ -325,6 +505,7 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun replayOnboarding() {
+        resetTransientNavigation()
         updateAndPersist { state ->
             state.copy(profile = state.profile.copy(hasCompletedOnboarding = false))
         }
@@ -341,9 +522,9 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
         updateAndPersist { state ->
             state.copy(
                 profile = state.profile.copy(
-                    displayName = displayName.ifBlank { state.profile.displayName },
+                    displayName = displayName.trim().ifBlank { state.profile.displayName },
                     bio = bio,
-                    homeCity = homeCity,
+                    homeCity = homeCity.trim(),
                     saveStraightToUnsorted = saveStraightToUnsorted,
                     useMetricUnits = useMetricUnits,
                     useCelsius = useCelsius
@@ -406,7 +587,6 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
         val clean = rawCodeOrLink.trim()
         if (clean.isBlank()) return false
 
-        // 1. Decode self-contained cross-device RLXT- or RLXL- share payload!
         val decoded = ShareCodeCodec.decodeShareInput(clean)
         if (decoded != null) {
             when (decoded) {
@@ -423,19 +603,25 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     val importedTrip = bundle.trip.copy(
                         id = newTripId,
+                        inviteCode = newTripId.takeLast(6),
                         collaborators = (listOf(senderCollab, meCollab) + bundle.trip.collaborators).distinctBy { it.name },
                         createdAt = System.currentTimeMillis()
                     )
                     updateAndPersist { state ->
-                        val mergedSpots = (bundle.spots + state.spots).distinctBy { it.id }
+                        val existingMap = state.spots.associateBy { it.id }.toMutableMap()
+                        for (incoming in bundle.spots) {
+                            if (incoming.id !in existingMap) {
+                                existingMap[incoming.id] = incoming.copy(listIds = emptyList(), isUnsorted = true)
+                            }
+                        }
                         state.copy(
-                            spots = mergedSpots,
-                            trips = listOf(importedTrip) + state.trips,
-                            profile = state.profile.copy(
-                                visitedCountryCodes = (state.profile.visitedCountryCodes + listOfNotNull(importedTrip.countryCode.takeIf { it.length == 2 })).distinct()
-                            )
+                            spots = existingMap.values.toList(),
+                            trips = listOf(importedTrip) + state.trips
                         )
                     }
+                    _showCreateTripWizard.value = false
+                    _showAddImportSheet.value = false
+                    _selectedListId.value = null
                     _activeTab.value = AppMainTab.TRIPS
                     _selectedTripId.value = newTripId
                     showToast("Imported \"${importedTrip.title}\" from ${bundle.sharedBy}!", withConfetti = true)
@@ -445,17 +631,18 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
                 is DecodedSharePayload.ListPayload -> {
                     val bundle = decoded.bundle
                     val newListId = "list_${UUID.randomUUID().toString().take(8)}"
-                    val updatedSpots = bundle.spots.map { sp ->
-                        sp.copy(listIds = (sp.listIds + newListId).distinct(), isUnsorted = false)
+                    val sanitizedSpots = bundle.spots.map { sp ->
+                        sp.copy(listIds = listOf(newListId), isUnsorted = false)
                     }
                     val importedList = bundle.list.copy(
                         id = newListId,
+                        folderId = null,
                         subtitle = "Shared by ${bundle.sharedBy}",
                         createdAt = System.currentTimeMillis()
                     )
                     updateAndPersist { state ->
                         val existingMap = state.spots.associateBy { it.id }.toMutableMap()
-                        for (sp in updatedSpots) {
+                        for (sp in sanitizedSpots) {
                             val prev = existingMap[sp.id]
                             existingMap[sp.id] = if (prev != null) {
                                 prev.copy(listIds = (prev.listIds + newListId).distinct(), isUnsorted = false)
@@ -466,19 +653,22 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
                             lists = listOf(importedList) + state.lists
                         )
                     }
+                    _showCreateTripWizard.value = false
+                    _showAddImportSheet.value = false
+                    _selectedTripId.value = null
                     _activeTab.value = AppMainTab.SPOTS
                     _selectedListId.value = newListId
-                    showToast("Imported list \"${importedList.name}\" (${updatedSpots.size} spots)!", withConfetti = true)
+                    showToast("Imported list \"${importedList.name}\" (${sanitizedSpots.size} spots)!", withConfetti = true)
                     return true
                 }
             }
         }
 
-        // 2. Also match local trip ID prefix if on same device
         val localTrip = _appState.value.trips.firstOrNull {
             it.inviteCode.equals(clean, true) || it.id.endsWith(clean, true)
         }
         if (localTrip != null) {
+            _showAddImportSheet.value = false
             _selectedTripId.value = localTrip.id
             showToast("Opened ${localTrip.title}")
             return true
@@ -505,12 +695,7 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
                 createdAt = System.currentTimeMillis()
             )
             updateAndPersist { state ->
-                state.copy(
-                    spots = listOf(readySpot) + state.spots,
-                    profile = state.profile.copy(
-                        visitedCountryCodes = (state.profile.visitedCountryCodes + listOfNotNull(readySpot.countryCode.takeIf { it.length == 2 })).distinct()
-                    )
-                )
+                state.copy(spots = listOf(readySpot) + state.spots)
             }
             _selectedSpot.value = readySpot
             showToast("Pinned ${readySpot.name}!")
@@ -519,17 +704,17 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun createList(name: String, folderId: String? = null, initialSpotIds: List<String> = emptyList()): String {
         val listId = "list_${UUID.randomUUID().toString().take(8)}"
-        val cover = _appState.value.spots.firstOrNull { it.id in initialSpotIds }?.imageUrl.orEmpty()
-        val newList = SpotList(
-            id = listId,
-            name = name.trim().ifBlank { "Saved Collection" },
-            subtitle = "Personal list",
-            coverUrl = cover,
-            folderId = folderId,
-            collaborators = listOf(currentOwnerCollaborator()),
-            createdAt = System.currentTimeMillis()
-        )
         updateAndPersist { state ->
+            val cover = state.spots.firstOrNull { it.id in initialSpotIds }?.imageUrl.orEmpty()
+            val newList = SpotList(
+                id = listId,
+                name = name.trim().ifBlank { "Saved Collection" },
+                subtitle = "Personal list",
+                coverUrl = cover,
+                folderId = folderId,
+                collaborators = listOf(currentOwnerCollaborator()),
+                createdAt = System.currentTimeMillis()
+            )
             val updatedSpots = state.spots.map { spot ->
                 if (spot.id in initialSpotIds) {
                     spot.copy(listIds = (spot.listIds + listId).distinct(), isUnsorted = false)
@@ -542,10 +727,11 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteList(listId: String) {
         updateAndPersist { state ->
+            val remainingListIds = state.lists.filterNot { it.id == listId }.map { it.id }.toSet()
             state.copy(
                 lists = state.lists.filterNot { it.id == listId },
                 spots = state.spots.map { sp ->
-                    val nextIds = sp.listIds - listId
+                    val nextIds = sp.listIds.filter { it in remainingListIds }
                     sp.copy(listIds = nextIds, isUnsorted = nextIds.isEmpty())
                 }
             )
@@ -579,18 +765,42 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
         targetListId: String?,
         newListName: String? = null,
         sourceTitle: String = "Imported Places",
-        sourceType: SourceType = SourceType.EXPLORE
+        sourceType: SourceType = SourceType.EXPLORE,
+        rawInputContent: String = "",
+        persistedMediaUris: List<String> = emptyList(),
+        linkedTripId: String? = null
     ) {
-        if (spotsToSave.isEmpty()) return
-        val saveDirectUnsorted = _appState.value.profile.saveStraightToUnsorted && targetListId == null && newListName == null
-        val resolvedListId = when {
-            saveDirectUnsorted -> null
-            !newListName.isNullOrBlank() -> createList(newListName)
-            !targetListId.isNullOrBlank() -> targetListId
-            else -> null
-        }
+        if (spotsToSave.isEmpty() && rawInputContent.isBlank() && persistedMediaUris.isEmpty()) return
 
+        var createdOrTargetName = "Unsorted"
         updateAndPersist { state ->
+            val saveDirectUnsorted = state.profile.saveStraightToUnsorted && targetListId == null && newListName == null
+            var updatedLists = state.lists
+            val resolvedListId: String? = when {
+                saveDirectUnsorted -> null
+                !newListName.isNullOrBlank() -> {
+                    val freshListId = "list_${UUID.randomUUID().toString().take(8)}"
+                    val cover = spotsToSave.firstOrNull { it.imageUrl.isNotBlank() }?.imageUrl
+                        ?: persistedMediaUris.firstOrNull().orEmpty()
+                    val freshList = SpotList(
+                        id = freshListId,
+                        name = newListName.trim().ifBlank { "Saved Collection" },
+                        subtitle = "Personal list",
+                        coverUrl = cover,
+                        collaborators = listOf(currentOwnerCollaborator()),
+                        createdAt = System.currentTimeMillis()
+                    )
+                    updatedLists = listOf(freshList) + state.lists
+                    createdOrTargetName = freshList.name
+                    freshListId
+                }
+                !targetListId.isNullOrBlank() -> {
+                    createdOrTargetName = state.lists.find { it.id == targetListId }?.name ?: "List"
+                    targetListId
+                }
+                else -> null
+            }
+
             val existingById = state.spots.associateBy { it.id }.toMutableMap()
             val savedIds = mutableListOf<String>()
 
@@ -600,13 +810,15 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
                         it.name.equals(incoming.name, true) && it.city.equals(incoming.city, true)
                     }
                 if (existing != null) {
-                    val updatedLists = if (resolvedListId != null) {
+                    val updatedSpotLists = if (resolvedListId != null) {
                         (existing.listIds + resolvedListId).distinct()
                     } else existing.listIds
                     val updated = existing.copy(
-                        listIds = updatedLists,
-                        isUnsorted = updatedLists.isEmpty(),
-                        imageUrl = existing.imageUrl.ifBlank { incoming.imageUrl }
+                        listIds = updatedSpotLists,
+                        isUnsorted = updatedSpotLists.isEmpty(),
+                        imageUrl = existing.imageUrl.ifBlank { incoming.imageUrl },
+                        sourceUrl = existing.sourceUrl.ifBlank { incoming.sourceUrl },
+                        sourceTitle = existing.sourceTitle.ifBlank { incoming.sourceTitle }
                     )
                     existingById[existing.id] = updated
                     savedIds.add(existing.id)
@@ -631,34 +843,119 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
                 timestampText = LocalDate.now().format(DateTimeFormatter.ofPattern("MMM d", Locale.US))
             )
 
-            val newCountries = spotsToSave.map { it.countryCode }.filter { it.length == 2 }
+            val updatedSavedInputs = appendVaultEntryFromImport(
+                currentInputs = state.savedInputs,
+                sourceType = sourceType,
+                sourceTitle = sourceTitle,
+                rawInputContent = rawInputContent,
+                persistedMediaUris = persistedMediaUris,
+                spots = spotsToSave,
+                savedSpotIds = savedIds,
+                tripId = linkedTripId
+            )
+
             state.copy(
+                lists = updatedLists,
                 spots = existingById.values.sortedByDescending { it.createdAt },
-                importHistory = listOf(historyEntry) + state.importHistory,
-                profile = state.profile.copy(
-                    visitedCountryCodes = (state.profile.visitedCountryCodes + newCountries).distinct()
-                )
+                importHistory = if (savedIds.isNotEmpty()) listOf(historyEntry) + state.importHistory else state.importHistory,
+                savedInputs = updatedSavedInputs
             )
         }
-        val listLabel = _appState.value.lists.find { it.id == resolvedListId }?.name ?: "Unsorted"
-        showToast("Saved ${spotsToSave.size} spot(s) to $listLabel", withConfetti = true)
+
+        if (spotsToSave.isNotEmpty()) {
+            showToast("Saved ${spotsToSave.size} spot(s) to $createdOrTargetName", withConfetti = true)
+        } else {
+            showToast("Saved to your Vault!")
+        }
+    }
+
+    private fun appendVaultEntryFromImport(
+        currentInputs: List<SavedInputItem>,
+        sourceType: SourceType,
+        sourceTitle: String,
+        rawInputContent: String,
+        persistedMediaUris: List<String>,
+        spots: List<Spot>,
+        savedSpotIds: List<String>,
+        tripId: String?
+    ): List<SavedInputItem> {
+        if (sourceType == SourceType.MANUAL && rawInputContent.isBlank() && persistedMediaUris.isEmpty()) {
+            return currentInputs
+        }
+        val firstUrl = Regex("https?://[^\\s<>\"']+").find(rawInputContent)?.value
+            ?: spots.firstOrNull { it.sourceUrl.isNotBlank() }?.sourceUrl.orEmpty()
+        val leadSpot = spots.firstOrNull()
+        val kind = when {
+            persistedMediaUris.isNotEmpty() && sourceType == SourceType.SCREENSHOT -> SavedInputKind.SCREENSHOT
+            else -> inferSavedKind(sourceType, firstUrl, rawInputContent)
+        }
+
+        // Deduplicate if same URL already exists: merge spotIds and tripId
+        if (firstUrl.isNotBlank()) {
+            val existingIdx = currentInputs.indexOfFirst { it.originalUrl.equals(firstUrl, true) }
+            if (existingIdx >= 0) {
+                val prev = currentInputs[existingIdx]
+                val merged = prev.copy(
+                    spotIds = (prev.spotIds + savedSpotIds).distinct(),
+                    tripId = tripId ?: prev.tripId,
+                    thumbnailOrImageUri = prev.thumbnailOrImageUri.ifBlank {
+                        persistedMediaUris.firstOrNull() ?: leadSpot?.imageUrl.orEmpty()
+                    }
+                )
+                return currentInputs.toMutableList().apply { set(existingIdx, merged) }
+            }
+        }
+
+        val cleanBody = rawInputContent.trim().ifBlank {
+            spots.joinToString(" · ") { it.name }
+        }
+        val item = SavedInputItem(
+            id = "vault_${UUID.randomUUID().toString().take(8)}",
+            kind = kind,
+            sourceType = sourceType,
+            title = sourceTitle.ifBlank {
+                cleanBody.lineSequence().firstOrNull()?.take(72)?.ifBlank { sourceType.displayName } ?: sourceType.displayName
+            },
+            captionOrBody = cleanBody,
+            originalUrl = firstUrl,
+            videoStreamUrl = if (isDirectPlayableVideoUrl(firstUrl)) firstUrl else "",
+            thumbnailOrImageUri = persistedMediaUris.firstOrNull()
+                ?: leadSpot?.imageUrl.orEmpty(),
+            extraImageUris = if (persistedMediaUris.size > 1) persistedMediaUris.drop(1) else emptyList(),
+            authorOrDomain = domainFromUrl(firstUrl).ifBlank { sourceType.displayName },
+            city = leadSpot?.city.orEmpty(),
+            country = leadSpot?.country.orEmpty(),
+            countryCode = leadSpot?.countryCode.orEmpty(),
+            tripId = tripId,
+            spotIds = savedSpotIds,
+            createdAt = System.currentTimeMillis()
+        )
+        return listOf(item) + currentInputs
     }
 
     fun assignSpotToList(spotId: String, listId: String) {
+        var added = true
         updateAndPersist { state ->
             state.copy(
                 spots = state.spots.map { spot ->
                     if (spot.id == spotId) {
+                        val nextIds = if (listId in spot.listIds) {
+                            added = false
+                            spot.listIds - listId
+                        } else {
+                            added = true
+                            (spot.listIds + listId).distinct()
+                        }
                         spot.copy(
-                            listIds = (spot.listIds + listId).distinct(),
-                            isUnsorted = false
+                            listIds = nextIds,
+                            isUnsorted = nextIds.isEmpty()
                         )
                     } else spot
                 }
             )
         }
         val listName = _appState.value.lists.find { it.id == listId }?.name ?: "List"
-        showToast("Added to $listName")
+        showToast(if (added) "Added to $listName" else "Removed from $listName")
     }
 
     fun updateSpotDetails(
@@ -687,7 +984,38 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteSpot(spotId: String) {
         updateAndPersist { state ->
-            state.copy(spots = state.spots.filterNot { it.id == spotId })
+            val remainingSpots = state.spots.filterNot { it.id == spotId }
+            val spotMap = remainingSpots.associateBy { it.id }
+            val cleanedTrips = state.trips.map { trip ->
+                val hadStop = trip.days.any { d -> d.stops.any { it.spotId == spotId } }
+                val updatedDays = if (hadStop) {
+                    trip.days.map { day ->
+                        if (day.stops.any { it.spotId == spotId }) {
+                            SmartLocationParser.recomputeDayTimeline(
+                                day.copy(stops = day.stops.filterNot { it.spotId == spotId }),
+                                spotMap,
+                                trip.preferredTransport
+                            )
+                        } else day
+                    }
+                } else trip.days
+                trip.copy(
+                    days = updatedDays,
+                    unplannedSpotIds = trip.unplannedSpotIds - spotId
+                )
+            }
+            val cleanedHistory = state.importHistory.map { h ->
+                h.copy(spotIds = h.spotIds - spotId)
+            }
+            val cleanedInputs = state.savedInputs.map { inp ->
+                inp.copy(spotIds = inp.spotIds - spotId)
+            }
+            state.copy(
+                spots = remainingSpots,
+                trips = cleanedTrips,
+                importHistory = cleanedHistory,
+                savedInputs = cleanedInputs
+            )
         }
         if (_selectedSpot.value?.id == spotId) _selectedSpot.value = null
         showToast("Removed from saved spots")
@@ -753,29 +1081,35 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
         lodging: TripLodging?,
         selectedSpots: List<Spot>,
         notes: String,
-        autoPlanWithAi: Boolean
+        autoPlanWithAi: Boolean,
+        rawImportedSource: String = "",
+        importedSourceType: SourceType = SourceType.MANUAL,
+        persistedMediaUris: List<String> = emptyList()
     ): String {
         val tripId = "trip_${UUID.randomUUID().toString().take(8)}"
+        val safeDayCount = dayCount.coerceIn(1, 30)
         val days = if (autoPlanWithAi) {
             SmartLocationParser.buildOptimizedDays(
                 spots = selectedSpots,
-                dayCount = dayCount,
+                dayCount = safeDayCount,
                 preferredTransport = TransportMode.WALKING,
                 startHour = 9
             )
         } else {
-            (1..dayCount.coerceAtLeast(1)).map { d ->
+            (1..safeDayCount).map { d ->
                 TripDay(dayNumber = d, areaTitle = "${destination.city} · Day $d", startHour = 9)
             }
         }
 
         val coverPhoto = destination.coverUrl.ifBlank {
-            selectedSpots.firstOrNull { it.imageUrl.isNotBlank() }?.imageUrl.orEmpty()
+            selectedSpots.firstOrNull { it.imageUrl.isNotBlank() }?.imageUrl
+                ?: persistedMediaUris.firstOrNull().orEmpty()
         }
 
+        val resolvedTitle = customTitle.trim().ifBlank { "$safeDayCount-Day ${destination.city} Trip" }
         val newTrip = Trip(
             id = tripId,
-            title = customTitle.trim().ifBlank { "$dayCount-Day ${destination.city} Trip" },
+            title = resolvedTitle,
             destination = destination.city,
             country = destination.country,
             countryCode = destination.countryCode,
@@ -791,7 +1125,7 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
             lodgings = listOfNotNull(lodging),
             checklist = listOf(
                 TripChecklistItem("chk_1", "Passport / ID & boarding passes"),
-                TripChecklistItem("chk_2", "Download offline area map for ${destination.city}")
+                TripChecklistItem("chk_2", "Check saved places & offline map for ${destination.city}")
             ),
             collaborators = listOf(currentOwnerCollaborator()),
             inviteCode = tripId.takeLast(6),
@@ -805,12 +1139,42 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
             for (sp in selectedSpots) {
                 if (sp.id !in existingById) existingById[sp.id] = sp
             }
+
+            var updatedInputs = state.savedInputs
+            if (rawImportedSource.isNotBlank() || persistedMediaUris.isNotEmpty()) {
+                updatedInputs = appendVaultEntryFromImport(
+                    currentInputs = updatedInputs,
+                    sourceType = importedSourceType,
+                    sourceTitle = resolvedTitle,
+                    rawInputContent = rawImportedSource,
+                    persistedMediaUris = persistedMediaUris,
+                    spots = selectedSpots,
+                    savedSpotIds = selectedSpots.map { it.id },
+                    tripId = tripId
+                )
+            } else if (notes.isNotBlank()) {
+                updatedInputs = listOf(
+                    SavedInputItem(
+                        id = "vault_${UUID.randomUUID().toString().take(8)}",
+                        kind = SavedInputKind.NOTE,
+                        sourceType = SourceType.NOTES,
+                        title = "$resolvedTitle · Notes",
+                        captionOrBody = notes.trim(),
+                        thumbnailOrImageUri = coverPhoto,
+                        authorOrDomain = destination.city,
+                        city = destination.city,
+                        country = destination.country,
+                        countryCode = destination.countryCode,
+                        tripId = tripId,
+                        spotIds = selectedSpots.map { it.id }
+                    )
+                ) + updatedInputs
+            }
+
             state.copy(
                 spots = existingById.values.toList(),
                 trips = listOf(newTrip) + state.trips,
-                profile = state.profile.copy(
-                    visitedCountryCodes = (state.profile.visitedCountryCodes + listOfNotNull(destination.countryCode.takeIf { it.length == 2 })).distinct()
-                )
+                savedInputs = updatedInputs
             )
         }
         return tripId
@@ -822,8 +1186,9 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
         startDate: LocalDate,
         endDate: LocalDate
     ) {
+        val safeEnd = if (endDate.isBefore(startDate)) startDate else endDate
         val fmt = DateTimeFormatter.ofPattern("MMM d", Locale.US)
-        val rangeText = "${startDate.format(fmt)} - ${endDate.format(fmt)}"
+        val rangeText = "${startDate.format(fmt)} - ${safeEnd.format(fmt)}"
         updateAndPersist { state ->
             state.copy(
                 trips = state.trips.map { trip ->
@@ -831,7 +1196,7 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
                         trip.copy(
                             title = newTitle.trim().ifBlank { trip.title },
                             startDateIso = startDate.toString(),
-                            endDateIso = endDate.toString(),
+                            endDateIso = safeEnd.toString(),
                             dateRangeText = rangeText,
                             isFlexibleDates = false
                         )
@@ -844,9 +1209,11 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun duplicateTrip(tripId: String) {
         val source = _appState.value.trips.find { it.id == tripId } ?: return
+        val newId = "trip_${UUID.randomUUID().toString().take(8)}"
         val copyTrip = source.copy(
-            id = "trip_${UUID.randomUUID().toString().take(8)}",
+            id = newId,
             title = "${source.title} (Copy)",
+            inviteCode = newId.takeLast(6),
             createdAt = System.currentTimeMillis()
         )
         updateAndPersist { state ->
@@ -857,7 +1224,10 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteTrip(tripId: String) {
         updateAndPersist { state ->
-            state.copy(trips = state.trips.filterNot { it.id == tripId })
+            state.copy(
+                trips = state.trips.filterNot { it.id == tripId },
+                savedInputs = state.savedInputs.map { if (it.tripId == tripId) it.copy(tripId = null) else it }
+            )
         }
         if (_selectedTripId.value == tripId) _selectedTripId.value = null
         showToast("Deleted trip")
@@ -949,9 +1319,20 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
                 trips = state.trips.map { trip ->
                     if (trip.id != tripId) trip
                     else {
-                        val nextNum = trip.days.size + 1
+                        val nextNum = (trip.days.maxOfOrNull { it.dayNumber } ?: 0) + 1
+                        val startParsed = runCatching { if (trip.startDateIso.isNotBlank()) LocalDate.parse(trip.startDateIso) else null }.getOrNull()
+                        val updatedEndIso = if (startParsed != null && !trip.isFlexibleDates) {
+                            startParsed.plusDays((nextNum - 1).coerceAtLeast(0).toLong()).toString()
+                        } else trip.endDateIso
+                        val updatedRange = if (startParsed != null && updatedEndIso.isNotBlank() && !trip.isFlexibleDates) {
+                            val fmt = DateTimeFormatter.ofPattern("MMM d", Locale.US)
+                            "${startParsed.format(fmt)} - ${LocalDate.parse(updatedEndIso).format(fmt)}"
+                        } else trip.dateRangeText
+
                         trip.copy(
-                            days = trip.days + TripDay(dayNumber = nextNum, areaTitle = "${trip.destination} · Day $nextNum", startHour = 9)
+                            days = trip.days + TripDay(dayNumber = nextNum, areaTitle = "${trip.destination} · Day $nextNum", startHour = 9),
+                            endDateIso = updatedEndIso,
+                            dateRangeText = updatedRange
                         )
                     }
                 }
@@ -972,8 +1353,13 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
                     if (dayNumber == null) {
                         trip.copy(unplannedSpotIds = (trip.unplannedSpotIds + spot.id).distinct())
                     } else {
-                        val updatedDays = trip.days.map { day ->
-                            if (day.dayNumber == dayNumber && day.stops.none { it.spotId == spot.id }) {
+                        val baseDays = trip.days.ifEmpty {
+                            listOf(TripDay(dayNumber = 1, areaTitle = "${trip.destination} · Day 1", startHour = 9))
+                        }
+                        val targetDayExists = baseDays.any { it.dayNumber == dayNumber }
+                        val effectiveTargetDay = if (targetDayExists) dayNumber else baseDays.first().dayNumber
+                        val updatedDays = baseDays.map { day ->
+                            if (day.dayNumber == effectiveTargetDay && day.stops.none { it.spotId == spot.id }) {
                                 val withNew = day.copy(stops = day.stops + TripStop(spotId = spot.id, durationMinutes = spot.defaultDurationMinutes))
                                 SmartLocationParser.recomputeDayTimeline(withNew, spotMap, trip.preferredTransport)
                             } else day
@@ -999,7 +1385,8 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
                     val updatedDays = trip.days.map { day ->
                         if (day.dayNumber == dayNumber) {
                             val stops = orderedSpotIds.map { id ->
-                                day.stops.find { it.spotId == id } ?: TripStop(spotId = id)
+                                day.stops.find { it.spotId == id }
+                                    ?: TripStop(spotId = id, durationMinutes = spotMap[id]?.defaultDurationMinutes ?: 90)
                             }
                             SmartLocationParser.recomputeDayTimeline(day.copy(stops = stops), spotMap, trip.preferredTransport)
                         } else day
@@ -1018,6 +1405,10 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
                 trips = state.trips.map { trip ->
                     if (trip.id != tripId) return@map trip
                     previousTripSnapshot = trip
+                    val fromDayStopsById = trip.days.find { it.dayNumber == fromDayNumber }
+                        ?.stops
+                        ?.associateBy { it.spotId }
+                        .orEmpty()
                     val updatedDays = trip.days.map { day ->
                         when (day.dayNumber) {
                             fromDayNumber -> SmartLocationParser.recomputeDayTimeline(
@@ -1026,8 +1417,12 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
                                 trip.preferredTransport
                             )
                             toDayNumber -> {
-                                val added = spotIds.filter { id -> day.stops.none { it.spotId == id } }
-                                    .map { TripStop(spotId = it) }
+                                val added = spotIds
+                                    .filter { id -> day.stops.none { it.spotId == id } }
+                                    .map { id ->
+                                        fromDayStopsById[id]
+                                            ?: TripStop(spotId = id, durationMinutes = spotMap[id]?.defaultDurationMinutes ?: 90)
+                                    }
                                 SmartLocationParser.recomputeDayTimeline(
                                     day.copy(stops = day.stops + added),
                                     spotMap,
@@ -1091,7 +1486,8 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
             trip = trip,
             allSpots = currentState.spots,
             userMemories = currentState.profile.aiMemories,
-            prompt = prompt
+            prompt = prompt,
+            useCelsius = currentState.profile.useCelsius
         )
 
         updateAndPersist { state ->
@@ -1117,102 +1513,156 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
         showToast("Saved stay: ${lodging.name}")
     }
 
-    // ---- Live Social Media Travel Videos ----
-    fun refreshSocialVideos(
-        searchQuery: String = "",
-        countryFilter: String = "All",
-        categoryFilter: String = "All"
+    // ---- Personal Saved Vault (Your Videos, Posts, Links, Screenshots & Notes) ----
+    fun saveDirectItemToVault(
+        rawInput: String,
+        titleOverride: String = "",
+        tripId: String? = null
     ) {
+        val trimmed = rawInput.trim()
+        if (trimmed.isBlank()) return
         viewModelScope.launch {
-            _isLoadingReels.value = true
-            val fetched = SocialMediaService.fetchLiveSocialVideos(
-                searchQuery = searchQuery,
-                countryFilter = countryFilter,
-                categoryFilter = categoryFilter
-            )
-            if (fetched.isNotEmpty()) {
-                val bookmarkedIds = _appState.value.reels.filter { it.isBookmarked }.map { it.id }.toSet()
-                val likedIds = _appState.value.reels.filter { it.isLiked }.map { it.id }.toSet()
-                _liveSocialReels.value = fetched.map { r ->
-                    r.copy(
-                        isBookmarked = r.id in bookmarkedIds,
-                        isLiked = r.id in likedIds
-                    )
+            val urlMatch = Regex("https?://[^\\s<>\"']+").find(trimmed)?.value
+            val isUrl = urlMatch != null ||
+                trimmed.startsWith("www.", true) ||
+                trimmed.contains("tiktok.com", true) ||
+                trimmed.contains("instagram.com", true) ||
+                trimmed.contains("youtube.com", true) ||
+                trimmed.contains("youtu.be", true) ||
+                trimmed.contains("maps.app.goo.gl", true) ||
+                trimmed.contains("google.com/maps", true)
+
+            val linkedTrip = _appState.value.trips.find { it.id == tripId }
+
+            if (isUrl) {
+                showToast("Saving link to your Vault...")
+                val normalizedUrl = urlMatch ?: "https://$trimmed"
+                val post = SocialMediaService.fetchPostMetadataFromUrl(normalizedUrl)
+                val (hintCity, hintCountry, hintCc) = SocialMediaService.inferPlaceHintFromCaption(
+                    "${post.title} ${post.description}",
+                    linkedTrip?.destination.orEmpty()
+                )
+                val kind = when {
+                    post.videoStreamUrl.isNotBlank() ||
+                        post.sourceType in setOf(SourceType.TIKTOK, SourceType.YOUTUBE) ||
+                        normalizedUrl.contains("/reel", true) ||
+                        normalizedUrl.contains("/shorts", true) -> SavedInputKind.VIDEO
+                    post.sourceType == SourceType.INSTAGRAM -> SavedInputKind.SOCIAL_POST
+                    else -> SavedInputKind.WEB_LINK
                 }
-            } else if (searchQuery.isNotBlank() || countryFilter != "All") {
-                _liveSocialReels.value = emptyList()
+                val item = SavedInputItem(
+                    id = "vault_${UUID.randomUUID().toString().take(8)}",
+                    kind = kind,
+                    sourceType = post.sourceType,
+                    title = titleOverride.trim().ifBlank { post.title.ifBlank { domainFromUrl(post.resolvedUrl) } },
+                    captionOrBody = post.description.ifBlank { trimmed },
+                    originalUrl = post.resolvedUrl,
+                    videoStreamUrl = post.videoStreamUrl,
+                    thumbnailOrImageUri = post.thumbnailUrl,
+                    authorOrDomain = post.authorHandle.ifBlank { domainFromUrl(post.resolvedUrl) },
+                    city = linkedTrip?.destination ?: hintCity.takeUnless { it == "Worldwide" }.orEmpty(),
+                    country = linkedTrip?.country ?: hintCountry.takeUnless { it == "Explore" }.orEmpty(),
+                    countryCode = linkedTrip?.countryCode ?: hintCc,
+                    tripId = tripId,
+                    createdAt = System.currentTimeMillis()
+                )
+                updateAndPersist { state ->
+                    state.copy(savedInputs = listOf(item) + state.savedInputs.filterNot { it.originalUrl.equals(item.originalUrl, true) && item.originalUrl.isNotBlank() })
+                }
+                showToast("Saved ${post.sourceType.displayName} to your Vault!")
+            } else {
+                val item = SavedInputItem(
+                    id = "vault_${UUID.randomUUID().toString().take(8)}",
+                    kind = SavedInputKind.NOTE,
+                    sourceType = SourceType.NOTES,
+                    title = titleOverride.trim().ifBlank {
+                        trimmed.lineSequence().firstOrNull()?.take(64)?.ifBlank { "Trip Note" } ?: "Trip Note"
+                    },
+                    captionOrBody = trimmed,
+                    thumbnailOrImageUri = linkedTrip?.coverUrl.orEmpty(),
+                    authorOrDomain = linkedTrip?.destination?.ifBlank { "Personal Note" } ?: "Personal Note",
+                    city = linkedTrip?.destination.orEmpty(),
+                    country = linkedTrip?.country.orEmpty(),
+                    countryCode = linkedTrip?.countryCode.orEmpty(),
+                    tripId = tripId,
+                    createdAt = System.currentTimeMillis()
+                )
+                updateAndPersist { state ->
+                    state.copy(savedInputs = listOf(item) + state.savedInputs)
+                }
+                showToast("Saved note to your Vault!")
             }
-            _isLoadingReels.value = false
         }
     }
 
-    fun addCustomSocialVideoByUrl(rawUrl: String) {
+    fun savePickedMediaToVault(
+        uris: List<Uri>,
+        caption: String,
+        tripId: String?,
+        isVideo: Boolean
+    ) {
+        if (uris.isEmpty()) return
         viewModelScope.launch {
-            showToast("Fetching social video...")
-            val post = SocialMediaService.fetchPostMetadataFromUrl(rawUrl)
-            val (city, country, cc) = SocialMediaService.inferPlaceHintFromCaption(
-                "${post.title} ${post.description}",
-                ""
+            val ctx = getApplication<Application>()
+            val persisted = SocialMediaService.persistMediaUrisToLocalVault(
+                context = ctx,
+                uris = uris,
+                defaultExt = if (isVideo) "mp4" else "jpg"
             )
-            val customReel = ExploreReel(
-                id = "custom_${UUID.randomUUID().toString().take(8)}",
-                creatorHandle = post.authorHandle,
-                creatorRole = post.sourceType.displayName,
-                caption = listOf(post.title, post.description).filter { it.isNotBlank() }.joinToString(" · "),
-                country = country,
-                countryCode = cc,
-                city = city,
-                filterCategory = SmartLocationParser.inferCategory(post.title).label,
-                coverUrl = post.thumbnailUrl,
-                videoStreamUrl = post.videoStreamUrl,
-                originalPostUrl = post.resolvedUrl,
-                sourcePlatform = post.sourceType.displayName,
-                viewsText = "Saved Link",
-                likesCount = 1,
-                isBookmarked = true
-            )
-            _liveSocialReels.value = listOf(customReel) + _liveSocialReels.value
-            updateAndPersist { state ->
-                state.copy(reels = listOf(customReel) + state.reels)
+            if (persisted.isEmpty()) return@launch
+            val linkedTrip = _appState.value.trips.find { it.id == tripId }
+            val defaultTitle = when {
+                caption.isNotBlank() -> caption.lineSequence().first().take(64)
+                isVideo -> "Saved Trip Video"
+                persisted.size > 1 -> "${persisted.size} Saved Screenshots"
+                else -> "Saved Screenshot"
             }
-            showToast("Added video from ${post.sourceType.displayName}!")
+            val item = SavedInputItem(
+                id = "vault_${UUID.randomUUID().toString().take(8)}",
+                kind = if (isVideo) SavedInputKind.VIDEO else SavedInputKind.SCREENSHOT,
+                sourceType = if (isVideo) SourceType.MANUAL else SourceType.SCREENSHOT,
+                title = defaultTitle,
+                captionOrBody = caption.trim(),
+                videoStreamUrl = if (isVideo) persisted.first() else "",
+                thumbnailOrImageUri = persisted.first(),
+                extraImageUris = if (!isVideo && persisted.size > 1) persisted.drop(1) else emptyList(),
+                authorOrDomain = linkedTrip?.title ?: "Saved from Device",
+                city = linkedTrip?.destination.orEmpty(),
+                country = linkedTrip?.country.orEmpty(),
+                countryCode = linkedTrip?.countryCode.orEmpty(),
+                tripId = tripId,
+                createdAt = System.currentTimeMillis()
+            )
+            updateAndPersist { state ->
+                state.copy(savedInputs = listOf(item) + state.savedInputs)
+            }
+            showToast(if (isVideo) "Added video to your Vault!" else "Added screenshot(s) to your Vault!")
         }
     }
 
-    fun toggleReelLike(reel: ExploreReel) {
-        val nextLiked = !reel.isLiked
-        val updatedReel = reel.copy(
-            isLiked = nextLiked,
-            likesCount = (reel.likesCount + if (nextLiked) 1 else -1).coerceAtLeast(0)
-        )
-        _liveSocialReels.value = _liveSocialReels.value.map { if (it.id == reel.id) updatedReel else it }
+    fun assignSavedInputToTrip(inputId: String, tripId: String?) {
         updateAndPersist { state ->
-            val others = state.reels.filterNot { it.id == reel.id }
-            state.copy(reels = if (nextLiked || updatedReel.isBookmarked) listOf(updatedReel) + others else others)
+            state.copy(
+                savedInputs = state.savedInputs.map {
+                    if (it.id == inputId) it.copy(tripId = tripId) else it
+                }
+            )
         }
+        val tripTitle = _appState.value.trips.find { it.id == tripId }?.title
+        showToast(if (tripTitle != null) "Linked to $tripTitle" else "Unlinked from trip")
     }
 
-    fun toggleReelBookmark(reel: ExploreReel) {
-        val nextSaved = !reel.isBookmarked
-        val updatedReel = reel.copy(isBookmarked = nextSaved)
-        _liveSocialReels.value = _liveSocialReels.value.map { if (it.id == reel.id) updatedReel else it }
+    fun deleteSavedInput(inputId: String) {
         updateAndPersist { state ->
-            val others = state.reels.filterNot { it.id == reel.id }
-            state.copy(reels = if (nextSaved || updatedReel.isLiked) listOf(updatedReel) + others else others)
+            state.copy(savedInputs = state.savedInputs.filterNot { it.id == inputId })
         }
-        showToast(if (nextSaved) "Bookmarked video" else "Removed bookmark")
+        showToast("Removed from Vault")
     }
 
     // ---- Flights Tracker ----
     fun addTrackedFlight(flight: TrackedFlight) {
         updateAndPersist { state ->
-            val newCountries = listOf(flight.fromCountryCode, flight.toCountryCode).filter { it.length == 2 }
-            state.copy(
-                flights = listOf(flight) + state.flights,
-                profile = state.profile.copy(
-                    visitedCountryCodes = (state.profile.visitedCountryCodes + newCountries).distinct()
-                )
-            )
+            state.copy(flights = listOf(flight) + state.flights)
         }
         showToast("Tracking ${flight.flightNumber} (${flight.fromIata} → ${flight.toIata})")
     }
@@ -1222,5 +1672,36 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
             state.copy(flights = state.flights.filterNot { it.id == flightId })
         }
         showToast("Removed flight")
+    }
+
+    companion object {
+        fun isDirectPlayableVideoUrl(url: String): Boolean {
+            if (url.isBlank()) return false
+            val p = url.substringBefore("?").lowercase(Locale.US)
+            return p.endsWith(".mp4") || p.endsWith(".m3u8") || p.endsWith(".webm") || p.endsWith(".mov")
+        }
+
+        fun domainFromUrl(url: String): String {
+            if (url.isBlank()) return ""
+            return runCatching {
+                URI(url).host?.removePrefix("www.").orEmpty()
+            }.getOrDefault("")
+        }
+
+        fun inferSavedKind(sourceType: SourceType, url: String, rawText: String): SavedInputKind {
+            val lowerUrl = url.lowercase(Locale.US)
+            return when {
+                isDirectPlayableVideoUrl(url) -> SavedInputKind.VIDEO
+                sourceType == SourceType.TIKTOK || sourceType == SourceType.YOUTUBE -> SavedInputKind.VIDEO
+                lowerUrl.contains("tiktok.com") || lowerUrl.contains("youtube.com") || lowerUrl.contains("youtu.be") ||
+                    lowerUrl.contains("/reel/") || lowerUrl.contains("/shorts/") -> SavedInputKind.VIDEO
+                sourceType == SourceType.INSTAGRAM || lowerUrl.contains("instagram.com") -> SavedInputKind.SOCIAL_POST
+                sourceType == SourceType.SCREENSHOT -> SavedInputKind.SCREENSHOT
+                sourceType == SourceType.NOTES && url.isBlank() -> SavedInputKind.NOTE
+                url.isNotBlank() || sourceType == SourceType.GOOGLE_MAPS || sourceType == SourceType.WEB -> SavedInputKind.WEB_LINK
+                rawText.isNotBlank() -> SavedInputKind.NOTE
+                else -> SavedInputKind.WEB_LINK
+            }
+        }
     }
 }

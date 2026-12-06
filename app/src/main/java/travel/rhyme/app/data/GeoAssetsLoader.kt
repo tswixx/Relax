@@ -58,7 +58,15 @@ data class DestinationOption(
 
 data class CountryPolygonRing(
     val pointsLonLat: FloatArray
-)
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is CountryPolygonRing) return false
+        return pointsLonLat.contentEquals(other.pointsLonLat)
+    }
+
+    override fun hashCode(): Int = pointsLonLat.contentHashCode()
+}
 
 data class CountryGeoPolygon(
     val iso2: String,
@@ -86,7 +94,9 @@ object GeoAssetsLoader {
     fun countryNameForIso2(iso2: String): String {
         if (iso2.length != 2) return "International"
         return runCatching {
-            Locale("", iso2.uppercase(Locale.US)).getDisplayCountry(Locale.ENGLISH).ifBlank { iso2.uppercase(Locale.US) }
+            Locale.Builder().setRegion(iso2.uppercase(Locale.US)).build()
+                .getDisplayCountry(Locale.ENGLISH)
+                .ifBlank { iso2.uppercase(Locale.US) }
         }.getOrDefault(iso2.uppercase(Locale.US))
     }
 
@@ -96,7 +106,7 @@ object GeoAssetsLoader {
         val iso3ToIso2 = buildMap {
             for (iso2 in Locale.getISOCountries()) {
                 runCatching {
-                    val iso3 = Locale("", iso2).isO3Country.uppercase(Locale.US)
+                    val iso3 = Locale.Builder().setRegion(iso2).build().isO3Country.uppercase(Locale.US)
                     if (iso3.isNotBlank()) put(iso3, iso2.uppercase(Locale.US))
                 }
             }
@@ -217,6 +227,9 @@ object GeoAssetsLoader {
     private fun nameToFallbackIso2(name: String): String = when {
         name.contains("France", ignoreCase = true) -> "FR"
         name.contains("Norway", ignoreCase = true) -> "NO"
+        name.contains("Kosovo", ignoreCase = true) -> "XK"
+        name.contains("Cyprus", ignoreCase = true) -> "CY"
+        name.contains("Taiwan", ignoreCase = true) -> "TW"
         else -> ""
     }
 }

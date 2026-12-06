@@ -23,14 +23,17 @@ object ShareCodeCodec {
 
     private const val TRIP_PREFIX = "RLXT-"
     private const val LIST_PREFIX = "RLXL-"
+    private val TOKEN_REGEX = Regex("(RLX[TL]-[A-Za-z0-9_-]+)")
 
     fun encodeTripShareCode(trip: Trip, allSpots: List<Spot>, sharedBy: String): String {
         val tripSpotIds = (trip.days.flatMap { d -> d.stops.map { it.spotId } } + trip.unplannedSpotIds).toSet()
-        val tripSpots = allSpots.filter { it.id in tripSpotIds }
+        val tripSpots = allSpots
+            .filter { it.id in tripSpotIds }
+            .map { it.copy(listIds = emptyList(), isUnsorted = true) }
         val bundle = ShareableTripBundle(
             version = 1,
             sharedBy = sharedBy.ifBlank { "Relax Traveller" },
-            trip = trip.copy(inviteCode = ""), // omit recursive code inside payload
+            trip = trip.copy(inviteCode = ""),
             spots = tripSpots
         )
         val rawBytes = json.encodeToString(bundle).toByteArray(Charsets.UTF_8)
@@ -38,11 +41,13 @@ object ShareCodeCodec {
     }
 
     fun encodeListShareCode(list: SpotList, allSpots: List<Spot>, sharedBy: String): String {
-        val listSpots = allSpots.filter { list.id in it.listIds }
+        val listSpots = allSpots
+            .filter { list.id in it.listIds }
+            .map { it.copy(listIds = emptyList(), isUnsorted = false) }
         val bundle = ShareableListBundle(
             version = 1,
             sharedBy = sharedBy.ifBlank { "Relax Traveller" },
-            list = list.copy(shareCode = ""),
+            list = list.copy(shareCode = "", folderId = null),
             spots = listSpots
         )
         val rawBytes = json.encodeToString(bundle).toByteArray(Charsets.UTF_8)
@@ -57,13 +62,17 @@ object ShareCodeCodec {
         val trimmed = rawInput.trim()
         if (trimmed.isBlank()) return null
 
-        // Extract code from URL, deep link, or multi-line share message if pasted whole
-        val codeCandidate = when {
-            trimmed.contains("code=") -> trimmed.substringAfter("code=").substringBefore("&").substringBefore(" ").trim()
-            trimmed.contains(TRIP_PREFIX) -> TRIP_PREFIX + trimmed.substringAfter(TRIP_PREFIX).substringBefore(" ").substringBefore("\n").trim()
-            trimmed.contains(LIST_PREFIX) -> LIST_PREFIX + trimmed.substringAfter(LIST_PREFIX).substringBefore(" ").substringBefore("\n").trim()
-            else -> trimmed
-        }
+        val codeCandidate = TOKEN_REGEX.find(trimmed)?.groupValues?.getOrNull(1)
+            ?: when {
+                trimmed.contains("code=") -> trimmed.substringAfter("code=")
+                    .substringBefore("&")
+                    .lineSequence()
+                    .firstOrNull()
+                    .orEmpty()
+                    .substringBefore(" ")
+                    .trim()
+                else -> trimmed.lineSequence().firstOrNull().orEmpty().trim()
+            }
 
         return runCatching {
             when {

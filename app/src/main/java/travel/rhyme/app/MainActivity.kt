@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import travel.rhyme.app.model.AppMainTab
 import travel.rhyme.app.model.SourceType
 import travel.rhyme.app.ui.components.ConfettiBurstOverlay
@@ -44,6 +45,9 @@ class MainActivity : ComponentActivity() {
     private val viewModel: RhymeViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splashScreen = installSplashScreen()
+        splashScreen.setKeepOnScreenCondition { !viewModel.isHydrated.value }
+
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(
                 Color.Transparent.toArgb(),
@@ -55,7 +59,9 @@ class MainActivity : ComponentActivity() {
             )
         )
         super.onCreate(savedInstanceState)
-        handleIncomingIntent(intent)
+        if (savedInstanceState == null) {
+            handleIncomingIntent(intent)
+        }
 
         setContent {
             val state by viewModel.appState.collectAsState()
@@ -67,6 +73,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleIncomingIntent(intent)
     }
 
@@ -74,7 +81,7 @@ class MainActivity : ComponentActivity() {
         if (intent == null) return
         when (intent.action) {
             Intent.ACTION_SEND -> {
-                if (intent.type == "text/plain") {
+                if (intent.type?.startsWith("text/") == true) {
                     intent.getStringExtra(Intent.EXTRA_TEXT)?.let { shared ->
                         viewModel.handleIncomingShareText(shared)
                     }
@@ -111,10 +118,11 @@ class MainActivity : ComponentActivity() {
                 val uri = intent.data
                 val codeParam = uri?.getQueryParameter("code") ?: uri?.toString()
                 if (!codeParam.isNullOrBlank()) {
-                    viewModel.importShareCode(codeParam)
+                    viewModel.handleIncomingDeepLinkCode(codeParam)
                 }
             }
         }
+        intent.action = null
     }
 }
 
@@ -122,8 +130,6 @@ class MainActivity : ComponentActivity() {
 fun RhymeAppRoot(viewModel: RhymeViewModel) {
     val state by viewModel.appState.collectAsState()
     val geoData by viewModel.geoData.collectAsState()
-    val liveReels by viewModel.liveSocialReels.collectAsState()
-    val isLoadingReels by viewModel.isLoadingReels.collectAsState()
     val activeTab by viewModel.activeTab.collectAsState()
     val selectedTripId by viewModel.selectedTripId.collectAsState()
     val selectedListId by viewModel.selectedListId.collectAsState()
@@ -136,6 +142,7 @@ fun RhymeAppRoot(viewModel: RhymeViewModel) {
     val showConfetti by viewModel.showConfetti.collectAsState()
 
     val activeTrip = state.trips.find { it.id == selectedTripId }
+    val isSetupComplete = state.profile.hasCompletedOnboarding && state.profile.isLoggedIn
 
     BackHandler(enabled = showCreateTripWizard || activeTrip != null || selectedListId != null) {
         when {
@@ -201,6 +208,8 @@ fun RhymeAppRoot(viewModel: RhymeViewModel) {
                     trip = activeTrip,
                     allSpots = state.spots,
                     mapStyle = state.profile.mapStyle,
+                    useMetricUnits = state.profile.useMetricUnits,
+                    useCelsius = state.profile.useCelsius,
                     onMapStyleChange = { viewModel.setMapStyle(it) },
                     onBack = { viewModel.openTrip(null) },
                     onSpotClick = { viewModel.openSpotDetail(it) },
@@ -221,7 +230,6 @@ fun RhymeAppRoot(viewModel: RhymeViewModel) {
                     onMoveStopsToDay = { fromD, toD, ids -> viewModel.moveStopsToDay(activeTrip.id, fromD, toD, ids) },
                     onDeleteStopsFromDay = { dNum, ids -> viewModel.deleteStopsFromDay(activeTrip.id, dNum, ids) },
                     onUndoEdit = { viewModel.undoLastTripEdit(activeTrip.id) },
-                    onAddLodging = { viewModel.addLodgingToTrip(activeTrip.id, it) },
                     onGenerateShareCode = { viewModel.generateShareCodeForTrip(activeTrip) },
                     onRunAiAssistant = { prompt -> viewModel.askRelaxAi(activeTrip.id, prompt) },
                     onShowToast = { viewModel.showToast(it) }
@@ -253,7 +261,8 @@ fun RhymeAppRoot(viewModel: RhymeViewModel) {
                             onDuplicateTrip = { viewModel.duplicateTrip(it) },
                             onDeleteTrip = { viewModel.deleteTrip(it) },
                             onLoadStarterPack = { viewModel.loadOptionalStarterInspiration() },
-                            onOpenPassportTab = { viewModel.selectTab(AppMainTab.PASSPORT) }
+                            onOpenPassportTab = { viewModel.selectTab(AppMainTab.PASSPORT) },
+                            onShowToast = { viewModel.showToast(it) }
                         )
 
                         AppMainTab.SPOTS -> SpotsScreen(
@@ -263,6 +272,7 @@ fun RhymeAppRoot(viewModel: RhymeViewModel) {
                             importHistory = state.importHistory,
                             selectedListId = selectedListId,
                             mapStyle = state.profile.mapStyle,
+                            useMetricUnits = state.profile.useMetricUnits,
                             onMapStyleChange = { viewModel.setMapStyle(it) },
                             onLongPressMapLocation = { lat, lng, listId -> viewModel.dropPinOnWorldMap(lat, lng, listId) },
                             onOpenList = { viewModel.openList(it) },
@@ -282,19 +292,23 @@ fun RhymeAppRoot(viewModel: RhymeViewModel) {
                         )
 
                         AppMainTab.EXPLORE -> ExploreScreen(
-                            reels = liveReels,
-                            isLoadingReels = isLoadingReels,
+                            savedInputs = state.savedInputs,
+                            trips = state.trips,
                             allSpots = state.spots,
-                            lists = state.lists,
-                            geoData = geoData,
-                            onRefreshReels = { q, c, cat -> viewModel.refreshSocialVideos(q, c, cat) },
-                            onAddCustomVideoUrl = { url -> viewModel.addCustomSocialVideoByUrl(url) },
-                            onToggleLike = { viewModel.toggleReelLike(it) },
-                            onToggleBookmark = { viewModel.toggleReelBookmark(it) },
+                            onOpenTrip = { viewModel.openTrip(it) },
                             onSpotClick = { viewModel.openSpotDetail(it) },
-                            onSaveExtractedSpots = { spots, listId, newListName, srcTitle ->
-                                viewModel.saveExtractedSpots(spots, listId, newListName, srcTitle, SourceType.EXPLORE)
-                            }
+                            onOpenImportSheet = { viewModel.setShowAddImportSheet(true) },
+                            onSaveDirectLinkOrNote = { raw, title, tripId ->
+                                viewModel.saveDirectItemToVault(raw, title, tripId)
+                            },
+                            onSavePickedMedia = { uris, caption, tripId, isVideo ->
+                                viewModel.savePickedMediaToVault(uris, caption, tripId, isVideo)
+                            },
+                            onAssignToTrip = { inputId, tripId ->
+                                viewModel.assignSavedInputToTrip(inputId, tripId)
+                            },
+                            onDeleteInput = { viewModel.deleteSavedInput(it) },
+                            onShowToast = { viewModel.showToast(it) }
                         )
 
                         AppMainTab.PASSPORT -> PassportProfileScreen(
@@ -333,13 +347,13 @@ fun RhymeAppRoot(viewModel: RhymeViewModel) {
                         viewModel.selectTab(it)
                     },
                     onCenterAddClick = { viewModel.setShowAddImportSheet(true) },
-                    darkTranslucent = activeTab == AppMainTab.EXPLORE,
+                    darkTranslucent = false,
                     modifier = Modifier.align(Alignment.BottomCenter)
                 )
             }
         }
 
-        if (showAddImportSheet) {
+        if (isSetupComplete && showAddImportSheet) {
             AddImportModalSheet(
                 allSpots = state.spots,
                 lists = state.lists,
@@ -349,12 +363,22 @@ fun RhymeAppRoot(viewModel: RhymeViewModel) {
                 onConsumeSharedText = { viewModel.consumePendingSharedText() },
                 onConsumeSharedImages = { viewModel.consumePendingSharedImages() },
                 onImportShareCode = { code -> viewModel.importShareCode(code) },
+                onShowToast = { viewModel.showToast(it) },
                 onDismiss = { viewModel.setShowAddImportSheet(false) },
                 onStartCreateTrip = { viewModel.setShowCreateTripWizard(true) },
-                onSaveExtractedSpots = { spots, listId, newListName, title, srcType ->
-                    viewModel.saveExtractedSpots(spots, listId, newListName, title, srcType)
+                onSaveExtractedSpots = { spots, listId, newListName, title, srcType, rawInput, persistedUris ->
+                    viewModel.saveExtractedSpots(
+                        spotsToSave = spots,
+                        targetListId = listId,
+                        newListName = newListName,
+                        sourceTitle = title,
+                        sourceType = srcType,
+                        rawInputContent = rawInput,
+                        persistedMediaUris = persistedUris,
+                        linkedTripId = activeTrip?.id
+                    )
                 },
-                onSaveAsTrip = { dest, days, spots, title ->
+                onSaveAsTrip = { dest, days, spots, title, rawInput, srcType, persistedUris ->
                     val start = LocalDate.now().plusDays(14)
                     val end = start.plusDays((days - 1).coerceAtLeast(0).toLong())
                     val fmt = DateTimeFormatter.ofPattern("MMM d", Locale.US)
@@ -370,7 +394,10 @@ fun RhymeAppRoot(viewModel: RhymeViewModel) {
                         lodging = null,
                         selectedSpots = spots,
                         notes = title,
-                        autoPlanWithAi = true
+                        autoPlanWithAi = true,
+                        rawImportedSource = rawInput,
+                        importedSourceType = srcType,
+                        persistedMediaUris = persistedUris
                     )
                     viewModel.openTrip(newTripId)
                     viewModel.showToast("Saved $days-day Trip!", withConfetti = true)
@@ -378,19 +405,21 @@ fun RhymeAppRoot(viewModel: RhymeViewModel) {
             )
         }
 
-        selectedSpot?.let { spot ->
-            SpotDetailSheet(
-                spot = spot,
-                lists = state.lists,
-                trips = state.trips,
-                onDismiss = { viewModel.openSpotDetail(null) },
-                onAssignToList = { listId -> viewModel.assignSpotToList(spot.id, listId) },
-                onAddToTrip = { tripId, dayNum -> viewModel.addSpotToTrip(tripId, spot, dayNum) },
-                onSaveDetails = { name, cat, dur, note ->
-                    viewModel.updateSpotDetails(spot.id, name, cat, dur, note)
-                },
-                onDeleteSpot = { viewModel.deleteSpot(spot.id) }
-            )
+        if (isSetupComplete) {
+            selectedSpot?.let { spot ->
+                SpotDetailSheet(
+                    spot = spot,
+                    lists = state.lists,
+                    trips = state.trips,
+                    onDismiss = { viewModel.openSpotDetail(null) },
+                    onAssignToList = { listId -> viewModel.assignSpotToList(spot.id, listId) },
+                    onAddToTrip = { tripId, dayNum -> viewModel.addSpotToTrip(tripId, spot, dayNum) },
+                    onSaveDetails = { name, cat, dur, note ->
+                        viewModel.updateSpotDetails(spot.id, name, cat, dur, note)
+                    },
+                    onDeleteSpot = { viewModel.deleteSpot(spot.id) }
+                )
+            }
         }
 
         ConfettiBurstOverlay(
@@ -404,7 +433,7 @@ fun RhymeAppRoot(viewModel: RhymeViewModel) {
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(top = 18.dp)
+                .padding(top = 18.dp, start = 16.dp, end = 16.dp)
         )
     }
 }

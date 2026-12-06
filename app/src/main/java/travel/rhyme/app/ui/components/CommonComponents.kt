@@ -37,6 +37,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -92,7 +95,7 @@ private fun FallbackCategoryArt(category: SpotCategory) {
         Icon(
             painter = painterResource(category.iconRes),
             contentDescription = null,
-            tint = Color.Unspecified,
+            tint = accent,
             modifier = Modifier.size(26.dp)
         )
     }
@@ -114,7 +117,7 @@ fun CategoryBadgePill(
         Icon(
             painter = painterResource(category.iconRes),
             contentDescription = null,
-            tint = Color.Unspecified,
+            tint = category.accentColor(),
             modifier = Modifier.size(12.dp)
         )
         Text(
@@ -572,6 +575,7 @@ fun RawVideoGuidePlayer(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val exoPlayer = remember(rawResId) {
         ExoPlayer.Builder(context).build().apply {
             val uri = Uri.parse("android.resource://${context.packageName}/$rawResId")
@@ -583,8 +587,19 @@ fun RawVideoGuidePlayer(
         }
     }
 
-    DisposableEffect(exoPlayer) {
-        onDispose { exoPlayer.release() }
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> exoPlayer.pause()
+                Lifecycle.Event.ON_RESUME -> exoPlayer.play()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            exoPlayer.release()
+        }
     }
 
     AndroidView(

@@ -1,937 +1,1285 @@
 package travel.rhyme.app.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.pager.VerticalPager
-import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withTimeoutOrNull
+import coil.compose.AsyncImage
 import travel.rhyme.app.R
-import travel.rhyme.app.data.BundledGeoData
-import travel.rhyme.app.data.SmartLocationParser
 import travel.rhyme.app.model.*
 import travel.rhyme.app.ui.components.*
+import travel.rhyme.app.ui.theme.CaveatFamily
 import travel.rhyme.app.ui.theme.RhymeColors
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+private enum class VaultFilterTab(val label: String) {
+    ALL("All Saved"),
+    VIDEOS("Videos"),
+    LINKS("Posts & Links"),
+    SCREENSHOTS("Screenshots"),
+    NOTES("Notes")
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ExploreScreen(
-    reels: List<ExploreReel>,
-    isLoadingReels: Boolean,
+    savedInputs: List<SavedInputItem>,
+    trips: List<Trip>,
     allSpots: List<Spot>,
-    lists: List<SpotList>,
-    geoData: BundledGeoData,
-    onRefreshReels: (searchQuery: String, country: String, category: String) -> Unit,
-    onAddCustomVideoUrl: (String) -> Unit,
-    onToggleLike: (ExploreReel) -> Unit,
-    onToggleBookmark: (ExploreReel) -> Unit,
+    onOpenTrip: (String) -> Unit,
     onSpotClick: (Spot) -> Unit,
-    onSaveExtractedSpots: (List<Spot>, String?, String?, String) -> Unit
+    onOpenImportSheet: () -> Unit,
+    onSaveDirectLinkOrNote: (rawInput: String, title: String, tripId: String?) -> Unit,
+    onSavePickedMedia: (uris: List<Uri>, caption: String, tripId: String?, isVideo: Boolean) -> Unit,
+    onAssignToTrip: (inputId: String, tripId: String?) -> Unit,
+    onDeleteInput: (inputId: String) -> Unit,
+    onShowToast: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val spotMap = remember(allSpots) { allSpots.associateBy { it.id } }
+    val tripMap = remember(trips) { trips.associateBy { it.id } }
 
-    var countryFilter by remember { mutableStateOf("All") }
-    var typeFilter by remember { mutableStateOf("All") }
+    var selectedTripFilterId by remember { mutableStateOf<String?>(null) }
+    var activeFilter by remember { mutableStateOf(VaultFilterTab.ALL) }
     var searchQuery by remember { mutableStateOf("") }
-    var isMuted by remember { mutableStateOf(true) }
+    var showSearchBar by remember { mutableStateOf(false) }
 
-    var showSearchOverlay by remember { mutableStateOf(false) }
-    var showCountrySheet by remember { mutableStateOf(false) }
-    var showTypeSheet by remember { mutableStateOf(false) }
-    var showAddUrlDialog by remember { mutableStateOf(false) }
+    var showTripFilterSheet by remember { mutableStateOf(false) }
+    var showQuickAddSheet by remember { mutableStateOf(false) }
+    var activeViewingItemId by remember { mutableStateOf<String?>(null) }
 
-    var activeExtractReel by remember { mutableStateOf<ExploreReel?>(null) }
-
-    val pagerState = rememberPagerState(pageCount = { reels.size.coerceAtLeast(1) })
-
-    Box(modifier = Modifier.fillMaxSize().background(Color(0xFF070A10))) {
-        if (isLoadingReels && reels.isEmpty()) {
-            Column(
-                modifier = Modifier.align(Alignment.Center),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                CircularProgressIndicator(color = RhymeColors.RhymeBlue)
-                Text(
-                    text = "Pulling live travel videos from social feeds...",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = Color.White.copy(alpha = 0.85f)
-                )
-            }
-        } else if (reels.isEmpty()) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(horizontal = 32.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_tab_reels_selected),
-                    contentDescription = null,
-                    tint = RhymeColors.RhymeBlue,
-                    modifier = Modifier.size(42.dp)
-                )
-                Text("No live videos matched that filter", style = MaterialTheme.typography.titleLarge, color = Color.White)
-                Text(
-                    "Try another country or topic, or paste any social video URL to add it directly.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.72f)
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            countryFilter = "All"
-                            typeFilter = "All"
-                            searchQuery = ""
-                            onRefreshReels("", "All", "All")
-                        },
-                        shape = RoundedCornerShape(20.dp)
-                    ) {
-                        Text("Reset Feed", color = Color.White)
-                    }
-                    Button(
-                        onClick = { showAddUrlDialog = true },
-                        shape = RoundedCornerShape(20.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = RhymeColors.RhymeBlue)
-                    ) {
-                        Text("+ Add Video URL")
-                    }
-                }
-            }
-        } else {
-            VerticalPager(
-                state = pagerState,
-                modifier = Modifier.fillMaxSize()
-            ) { page ->
-                val reel = reels[page]
-                val isCurrentPage = pagerState.currentPage == page
-
-                SocialReelVideoPage(
-                    reel = reel,
-                    isActivePage = isCurrentPage && activeExtractReel == null,
-                    isMuted = isMuted,
-                    onToggleMute = { isMuted = !isMuted },
-                    onToggleLike = { onToggleLike(reel) },
-                    onToggleBookmark = { onToggleBookmark(reel) },
-                    onOpenOriginalPost = {
-                        if (reel.originalPostUrl.isNotBlank()) {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(reel.originalPostUrl)))
-                            }
-                        }
-                    },
-                    onExtractPlaces = { activeExtractReel = reel }
-                )
-            }
+    LaunchedEffect(trips) {
+        if (selectedTripFilterId != null && trips.none { it.id == selectedTripFilterId }) {
+            selectedTripFilterId = null
         }
+    }
 
-        // Top Floating Controls: Country Sheet | Category Sheet | + URL | Search
+    val tripFiltered = remember(savedInputs, selectedTripFilterId) {
+        if (selectedTripFilterId == null) savedInputs
+        else savedInputs.filter { it.tripId == selectedTripFilterId }
+    }
+
+    val filteredItems = remember(tripFiltered, activeFilter, searchQuery) {
+        tripFiltered.filter { item ->
+            val matchesKind = when (activeFilter) {
+                VaultFilterTab.ALL -> true
+                VaultFilterTab.VIDEOS -> item.kind == SavedInputKind.VIDEO
+                VaultFilterTab.LINKS -> item.kind == SavedInputKind.SOCIAL_POST || item.kind == SavedInputKind.WEB_LINK
+                VaultFilterTab.SCREENSHOTS -> item.kind == SavedInputKind.SCREENSHOT
+                VaultFilterTab.NOTES -> item.kind == SavedInputKind.NOTE
+            }
+            val q = searchQuery.trim()
+            val matchesQuery = q.isBlank() ||
+                item.title.contains(q, true) ||
+                item.captionOrBody.contains(q, true) ||
+                item.city.contains(q, true) ||
+                item.country.contains(q, true) ||
+                item.authorOrDomain.contains(q, true) ||
+                item.originalUrl.contains(q, true)
+            matchesKind && matchesQuery
+        }
+    }
+
+    val viewingItem = remember(savedInputs, activeViewingItemId) {
+        savedInputs.find { it.id == activeViewingItemId }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(RhymeColors.BackgroundLight)
+            .statusBarsPadding()
+    ) {
+        // Top Header Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 20.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(Color(0xD9151C28))
-                        .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(20.dp))
-                        .bouncyClickable(haptic = true) { showCountrySheet = true }
-                        .padding(horizontal = 13.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_globe_outline),
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = if (countryFilter == "All") "World" else countryFilter,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = Color.White
-                    )
-                }
-
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(Color(0xD9151C28))
-                        .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(20.dp))
-                        .bouncyClickable(haptic = true) { showTypeSheet = true }
-                        .padding(horizontal = 13.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_filter_circle),
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = if (typeFilter == "All") "Topic" else typeFilter,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = Color.White
-                    )
-                }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Your Trip Vault",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = RhymeColors.InkPrimary
+                )
+                Text(
+                    text = if (savedInputs.isEmpty()) {
+                        "Videos, posts, links, notes & screenshots you've saved"
+                    } else {
+                        "${savedInputs.size} saved item${if (savedInputs.size == 1) "" else "s"} across your trips"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = RhymeColors.InkSecondary
+                )
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(40.dp)
                         .clip(CircleShape)
-                        .background(Color(0xD9151C28))
-                        .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
-                        .bouncyClickable(haptic = true) { showAddUrlDialog = true },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Rounded.AddLink, contentDescription = "Add Video URL", tint = Color.White, modifier = Modifier.size(19.dp))
-                }
-
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xD9151C28))
-                        .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
-                        .bouncyClickable(haptic = true) { showSearchOverlay = !showSearchOverlay },
+                        .background(RhymeColors.SurfaceWhite)
+                        .border(1.dp, RhymeColors.BorderSubtle, CircleShape)
+                        .bouncyClickable(haptic = true) {
+                            showSearchBar = !showSearchBar
+                            if (!showSearchBar) searchQuery = ""
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.ic_search_glass),
-                        contentDescription = "Search Videos",
-                        tint = Color.White,
+                        contentDescription = "Search Vault",
+                        tint = RhymeColors.InkPrimary,
                         modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(RhymeColors.RhymeBlue)
+                        .bouncyClickable(haptic = true) { showQuickAddSheet = true }
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
+                    Text("Add", style = MaterialTheme.typography.labelLarge, color = Color.White)
+                }
+            }
+        }
+
+        AnimatedVisibility(visible = showSearchBar) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Search your saved videos, links, notes or cities...") },
+                leadingIcon = {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_search_glass),
+                        contentDescription = null,
+                        tint = RhymeColors.InkSecondary,
+                        modifier = Modifier.size(17.dp)
+                    )
+                },
+                trailingIcon = {
+                    if (searchQuery.isNotBlank()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Clear", modifier = Modifier.size(16.dp))
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(18.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = RhymeColors.RhymeBlue,
+                    unfocusedBorderColor = RhymeColors.BorderSubtle,
+                    focusedContainerColor = RhymeColors.SurfaceWhite,
+                    unfocusedContainerColor = RhymeColors.SurfaceWhite
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp)
+            )
+        }
+
+        // Trip Scope Selector + Media Type Filter Chips
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (trips.isNotEmpty()) {
+                item {
+                    val selectedTripName = tripMap[selectedTripFilterId]?.title ?: "All Trips"
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(if (selectedTripFilterId != null) RhymeColors.RhymeBlueSoft else RhymeColors.SurfaceWhite)
+                            .border(
+                                1.dp,
+                                if (selectedTripFilterId != null) RhymeColors.RhymeBlue else RhymeColors.BorderSubtle,
+                                RoundedCornerShape(20.dp)
+                            )
+                            .bouncyClickable(haptic = true) { showTripFilterSheet = true }
+                            .padding(horizontal = 13.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_tab_trip),
+                            contentDescription = null,
+                            tint = RhymeColors.RhymeBlue,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = selectedTripName,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (selectedTripFilterId != null) RhymeColors.RhymeBlueDark else RhymeColors.InkPrimary,
+                            maxLines = 1
+                        )
+                        Icon(
+                            Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = RhymeColors.InkSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+
+            items(VaultFilterTab.entries) { tab ->
+                val selected = activeFilter == tab
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(if (selected) RhymeColors.DarkPill else RhymeColors.SurfaceMuted)
+                        .bouncyClickable(haptic = true) { activeFilter = tab }
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = tab.label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (selected) RhymeColors.DarkPillContent else RhymeColors.InkSecondary
                     )
                 }
             }
         }
 
-        if (isLoadingReels && reels.isNotEmpty()) {
-            LinearProgressIndicator(
+        if (filteredItems.isEmpty()) {
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding(),
-                color = RhymeColors.RhymeBlue,
-                trackColor = Color.Transparent
-            )
-        }
-
-        if (showSearchOverlay) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(top = 62.dp, start = 16.dp, end = 16.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(RhymeColors.SurfaceWhite)
-                    .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(24.dp))
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .fillMaxSize()
+                    .padding(horizontal = 24.dp, vertical = 20.dp),
+                contentAlignment = Alignment.Center
             ) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search social travel videos (e.g. kyoto, alps, cafe)") },
-                    trailingIcon = {
-                        Row {
-                            IconButton(
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(RhymeColors.SurfaceWhite)
+                        .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(28.dp))
+                        .padding(28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(58.dp)
+                            .clip(CircleShape)
+                            .background(RhymeColors.RhymeBlueSoft),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_tab_reels_selected),
+                            contentDescription = null,
+                            tint = RhymeColors.RhymeBlue,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                    Text(
+                        text = if (savedInputs.isEmpty()) "Nothing in your Vault yet" else "No saved items match this filter",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = RhymeColors.InkPrimary,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = if (savedInputs.isEmpty()) {
+                            "Every TikTok, Instagram reel, YouTube guide, Google Maps link, screenshot, clip, or note you add for your trips lives right here for easy viewing anytime."
+                        } else {
+                            "Try switching the trip or category filter above, or add a new video, post, link, or note."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = RhymeColors.InkSecondary,
+                        textAlign = TextAlign.Center
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (savedInputs.isNotEmpty()) {
+                            OutlinedButton(
                                 onClick = {
-                                    onRefreshReels(searchQuery, countryFilter, typeFilter)
-                                    showSearchOverlay = false
-                                }
+                                    activeFilter = VaultFilterTab.ALL
+                                    selectedTripFilterId = null
+                                    searchQuery = ""
+                                },
+                                shape = RoundedCornerShape(22.dp)
                             ) {
-                                Icon(Icons.Rounded.Search, contentDescription = "Run Search", tint = RhymeColors.RhymeBlue)
-                            }
-                            IconButton(onClick = { showSearchOverlay = false }) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Close")
+                                Text("Show All")
                             }
                         }
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
+                        RhymePrimaryPillButton(
+                            text = "Add Video, Link or Note",
+                            backgroundColor = RhymeColors.RhymeBlue,
+                            onClick = { showQuickAddSheet = true }
+                        )
+                    }
+                }
+            }
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 112.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                items(filteredItems, key = { it.id }) { item ->
+                    val linkedTrip = item.tripId?.let { tripMap[it] }
+                    val matchedSpots = item.spotIds.mapNotNull { spotMap[it] }
+
+                    SavedVaultItemCard(
+                        item = item,
+                        linkedTrip = linkedTrip,
+                        matchedSpots = matchedSpots,
+                        onOpenViewer = { activeViewingItemId = item.id },
+                        onOpenExternalUrl = {
+                            if (item.originalUrl.isNotBlank()) {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(item.originalUrl)))
+                                }.onFailure {
+                                    onShowToast("Could not open link")
+                                }
+                            }
+                        },
+                        onOpenTrip = { linkedTrip?.let { onOpenTrip(it.id) } },
+                        onSpotClick = onSpotClick
+                    )
+                }
+            }
+        }
+    }
+
+    if (showTripFilterSheet) {
+        val options = buildList {
+            add(SheetOptionItem<String?>(null, "All Trips & Saved Items", "${savedInputs.size} total items in your Vault", R.drawable.ic_globe_outline))
+            trips.forEach { t ->
+                val count = savedInputs.count { it.tripId == t.id }
+                add(SheetOptionItem<String?>(t.id, t.title, "${t.destination} · $count saved item(s)", R.drawable.ic_tab_trip))
+            }
+        }
+        RelaxSelectionSheet(
+            title = "Filter Vault by Trip",
+            options = options,
+            selectedValue = selectedTripFilterId,
+            onSelect = { selectedTripFilterId = it },
+            onDismiss = { showTripFilterSheet = false }
+        )
+    }
+
+    if (showQuickAddSheet) {
+        VaultQuickAddModalSheet(
+            trips = trips,
+            defaultTripId = selectedTripFilterId,
+            onDismiss = { showQuickAddSheet = false },
+            onSaveLinkOrNote = { raw, title, tripId ->
+                onSaveDirectLinkOrNote(raw, title, tripId)
+                showQuickAddSheet = false
+            },
+            onSavePickedMedia = { uris, caption, tripId, isVideo ->
+                onSavePickedMedia(uris, caption, tripId, isVideo)
+                showQuickAddSheet = false
+            },
+            onOpenFullSpotExtractor = {
+                showQuickAddSheet = false
+                onOpenImportSheet()
+            }
+        )
+    }
+
+    viewingItem?.let { item ->
+        SavedVaultDetailViewerSheet(
+            item = item,
+            trips = trips,
+            linkedTrip = item.tripId?.let { tripMap[it] },
+            matchedSpots = item.spotIds.mapNotNull { spotMap[it] },
+            onDismiss = { activeViewingItemId = null },
+            onOpenExternalUrl = {
+                if (item.originalUrl.isNotBlank()) {
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(item.originalUrl)))
+                    }.onFailure {
+                        onShowToast("Could not open link")
+                    }
+                }
+            },
+            onAssignToTrip = { newTripId -> onAssignToTrip(item.id, newTripId) },
+            onOpenTrip = { tripId ->
+                activeViewingItemId = null
+                onOpenTrip(tripId)
+            },
+            onSpotClick = { sp ->
+                activeViewingItemId = null
+                onSpotClick(sp)
+            },
+            onCopyContent = { textToCopy ->
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("Saved Vault Item", textToCopy))
+                onShowToast("Copied to clipboard")
+            },
+            onDelete = {
+                activeViewingItemId = null
+                onDeleteInput(item.id)
+            }
+        )
+    }
+}
+
+@Composable
+private fun SavedVaultItemCard(
+    item: SavedInputItem,
+    linkedTrip: Trip?,
+    matchedSpots: List<Spot>,
+    onOpenViewer: () -> Unit,
+    onOpenExternalUrl: () -> Unit,
+    onOpenTrip: () -> Unit,
+    onSpotClick: (Spot) -> Unit
+) {
+    val dateText = remember(item.createdAt) {
+        runCatching {
+            Instant.ofEpochMilli(item.createdAt)
+                .atZone(ZoneId.systemDefault())
+                .toLocalDate()
+                .format(DateTimeFormatter.ofPattern("MMM d", Locale.US))
+        }.getOrDefault("")
+    }
+
+    val hasPlayableStream = item.videoStreamUrl.isNotBlank()
+    val hasVisualCover = item.thumbnailOrImageUri.isNotBlank() || hasPlayableStream
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .shadow(10.dp, RoundedCornerShape(24.dp), ambientColor = Color(0x14000000))
+            .clip(RoundedCornerShape(24.dp))
+            .background(if (item.kind == SavedInputKind.NOTE && !hasVisualCover) RhymeColors.WarmNoteBg else RhymeColors.SurfaceWhite)
+            .border(
+                1.dp,
+                if (item.kind == SavedInputKind.NOTE && !hasVisualCover) RhymeColors.WarmNoteBorder else RhymeColors.BorderSubtle,
+                RoundedCornerShape(24.dp)
+            )
+            .bouncyClickable(onClick = onOpenViewer)
+    ) {
+        if (hasPlayableStream) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(225.dp)
+                    .background(Color(0xFF0B0F17))
+            ) {
+                InlineVaultVideoPlayer(
+                    streamUri = item.videoStreamUrl,
+                    posterUri = item.thumbnailOrImageUri,
+                    autoPlay = false,
+                    modifier = Modifier.fillMaxSize()
                 )
-                Text("Trending Tags", style = MaterialTheme.typography.labelLarge, color = RhymeColors.InkSecondary)
-                val popQueries = listOf("japan", "italy", "paris", "iceland", "architecture", "mountains", "streetfood")
+                KindBadgePill(
+                    kind = item.kind,
+                    sourceLabel = item.sourceType.displayName,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(12.dp)
+                )
+            }
+        } else if (hasVisualCover) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (item.kind == SavedInputKind.SCREENSHOT) 210.dp else 182.dp)
+                    .background(RhymeColors.SurfaceMuted)
+            ) {
+                AsyncImage(
+                    model = item.thumbnailOrImageUri,
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color(0x44000000),
+                                0.55f to Color.Transparent,
+                                1f to Color(0x88000000)
+                            )
+                        )
+                )
+                KindBadgePill(
+                    kind = item.kind,
+                    sourceLabel = item.sourceType.displayName,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(12.dp)
+                )
+
+                if (item.kind == SavedInputKind.VIDEO && item.originalUrl.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(52.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xBB0F172A))
+                            .border(1.5.dp, Color.White.copy(alpha = 0.8f), CircleShape)
+                            .bouncyClickable(haptic = true, onClick = onOpenExternalUrl),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Watch Video", tint = Color.White, modifier = Modifier.size(28.dp))
+                    }
+                }
+
+                if (item.extraImageUris.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(12.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xCC0F172A))
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "+${item.extraImageUris.size} more",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White
+                        )
+                    }
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    popQueries.forEach { q ->
+                    if (!hasVisualCover) {
+                        KindBadgePill(kind = item.kind, sourceLabel = item.sourceType.displayName)
+                    }
+                    if (item.city.isNotBlank()) {
+                        if (item.countryCode.isNotBlank()) {
+                            CountryIsoBadge(item.countryCode)
+                        }
+                        Text(
+                            text = item.city,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = RhymeColors.InkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    } else if (item.authorOrDomain.isNotBlank()) {
+                        Text(
+                            text = item.authorOrDomain,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = RhymeColors.InkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                if (dateText.isNotBlank()) {
+                    Text(dateText, style = MaterialTheme.typography.labelSmall, color = RhymeColors.InkTertiary)
+                }
+            }
+
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.titleMedium,
+                color = RhymeColors.InkPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            if (item.captionOrBody.isNotBlank() && !item.captionOrBody.equals(item.title, true)) {
+                Text(
+                    text = item.captionOrBody,
+                    style = if (item.kind == SavedInputKind.NOTE) {
+                        MaterialTheme.typography.bodyLarge.copy(fontFamily = CaveatFamily, fontSize = 20.sp)
+                    } else {
+                        MaterialTheme.typography.bodySmall
+                    },
+                    color = RhymeColors.InkSecondary,
+                    maxLines = if (item.kind == SavedInputKind.NOTE) 5 else 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            // Linked Trip + Matched Spots + Quick External Open Row
+            if (linkedTrip != null || matchedSpots.isNotEmpty() || item.originalUrl.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (linkedTrip != null) {
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(RhymeColors.RhymeBlueSoft)
-                                .bouncyClickable(haptic = true) {
-                                    searchQuery = q
-                                    onRefreshReels(q, countryFilter, typeFilter)
-                                    showSearchOverlay = false
-                                }
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                                .bouncyClickable(haptic = true, onClick = onOpenTrip)
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Icon(
-                                painter = painterResource(R.drawable.ic_flame_orange),
+                                painter = painterResource(R.drawable.ic_tab_trip),
                                 contentDescription = null,
-                                tint = Color.Unspecified,
+                                tint = RhymeColors.RhymeBlue,
                                 modifier = Modifier.size(13.dp)
                             )
-                            Text("#$q", style = MaterialTheme.typography.labelMedium, color = RhymeColors.RhymeBlueDark)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if (showCountrySheet) {
-        val countries = listOf("All", "Japan", "Italy", "France", "Spain", "United Kingdom", "Iceland", "Switzerland", "Portugal", "Greece", "Thailand")
-        RelaxSelectionSheet(
-            title = "Filter Videos by Destination",
-            options = countries.map { c ->
-                SheetOptionItem(
-                    value = c,
-                    title = if (c == "All") "Worldwide Feed" else c,
-                    subtitle = if (c == "All") "Live social travel videos across all countries" else "Pull social videos tagged #$c",
-                    iconRes = R.drawable.ic_globe_outline
-                )
-            },
-            selectedValue = countryFilter,
-            onSelect = { chosen ->
-                countryFilter = chosen
-                onRefreshReels(searchQuery, chosen, typeFilter)
-            },
-            onDismiss = { showCountrySheet = false }
-        )
-    }
-
-    if (showTypeSheet) {
-        val categories = listOf("All", "Travel", "Food", "Nature", "Attractions")
-        RelaxSelectionSheet(
-            title = "Video Topic",
-            options = categories.map { cat ->
-                SheetOptionItem(
-                    value = cat,
-                    title = if (cat == "All") "All Travel Topics" else cat,
-                    subtitle = "Live creator videos",
-                    iconRes = R.drawable.ic_tab_reels_selected
-                )
-            },
-            selectedValue = typeFilter,
-            onSelect = { chosen ->
-                typeFilter = chosen
-                onRefreshReels(searchQuery, countryFilter, chosen)
-            },
-            onDismiss = { showTypeSheet = false }
-        )
-    }
-
-    if (showAddUrlDialog) {
-        var customUrl by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showAddUrlDialog = false },
-            containerColor = RhymeColors.SurfaceWhite,
-            title = { Text("Add Social Video URL", color = RhymeColors.InkPrimary) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "Paste a TikTok, YouTube Shorts, Mastodon, Reddit, or direct .mp4 travel link to add it to your Videos feed.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = RhymeColors.InkSecondary
-                    )
-                    OutlinedTextField(
-                        value = customUrl,
-                        onValueChange = { customUrl = it },
-                        placeholder = { Text("https://...") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        if (customUrl.isNotBlank()) {
-                            onAddCustomVideoUrl(customUrl.trim())
-                            showAddUrlDialog = false
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = RhymeColors.RhymeBlue)
-                ) {
-                    Text("Add Video")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddUrlDialog = false }) { Text("Cancel") }
-            }
-        )
-    }
-
-    // Live Place Extraction Sheet for the active video!
-    activeExtractReel?.let { reel ->
-        var isExtracting by remember(reel.id) { mutableStateOf(true) }
-        val matchedSpots = remember(reel.id) { mutableStateListOf<Spot>() }
-        val selectedIds = remember(reel.id) { mutableStateListOf<String>() }
-        var showChooseListSheet by remember { mutableStateOf(false) }
-
-        LaunchedEffect(reel.id) {
-            isExtracting = true
-            val inputForGeocode = buildString {
-                append(reel.caption)
-                if (reel.city.isNotBlank() && reel.city != "Worldwide") append("\n${reel.city}, ${reel.country}")
-            }
-            val (_, spots) = SmartLocationParser.extractSpotsFromAnyInput(
-                rawInput = inputForGeocode,
-                sourceType = SourceType.EXPLORE,
-                geoData = geoData,
-                existingCatalog = allSpots
-            )
-            matchedSpots.clear()
-            matchedSpots.addAll(spots)
-            selectedIds.clear()
-            selectedIds.addAll(spots.map { it.id })
-            isExtracting = false
-        }
-
-        ModalBottomSheet(
-            onDismissRequest = { activeExtractReel = null },
-            containerColor = RhymeColors.SurfaceWhite,
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text("Places in this video", style = MaterialTheme.typography.headlineSmall, color = RhymeColors.InkPrimary)
-                        Text(
-                            text = if (isExtracting) "Matching locations from video caption..." else "${matchedSpots.size} real location(s) matched",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = RhymeColors.InkSecondary
-                        )
-                    }
-                    if (!isExtracting && matchedSpots.isNotEmpty()) {
-                        TextButton(
-                            onClick = {
-                                if (selectedIds.size == matchedSpots.size) selectedIds.clear()
-                                else {
-                                    selectedIds.clear()
-                                    selectedIds.addAll(matchedSpots.map { it.id })
-                                }
-                            }
-                        ) {
                             Text(
-                                text = if (selectedIds.size == matchedSpots.size) "Unselect" else "Select All",
-                                color = RhymeColors.RhymeBlue,
+                                text = linkedTrip.title,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = RhymeColors.RhymeBlueDark,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
-                }
 
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(RhymeColors.SurfaceElevated)
-                        .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(18.dp))
-                        .padding(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    SpotImageThumbnail(reel.coverUrl, SpotCategory.ATTRACTIONS, 12.dp, Modifier.size(52.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(reel.caption, style = MaterialTheme.typography.titleSmall, color = RhymeColors.InkPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text("${reel.sourcePlatform} · ${reel.creatorHandle}", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                if (isExtracting) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(150.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(color = RhymeColors.RhymeBlue)
-                    }
-                } else if (matchedSpots.isEmpty()) {
-                    Text(
-                        "This clip didn't mention a specific city or venue name in its caption. Try searching the place in the Spots tab!",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = RhymeColors.InkSecondary,
-                        modifier = Modifier.padding(vertical = 20.dp)
-                    )
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.heightIn(max = 290.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        itemsIndexed(matchedSpots) { index, spot ->
-                            val checked = spot.id in selectedIds
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .bouncyClickable(haptic = true) {
-                                        if (checked) selectedIds.remove(spot.id) else selectedIds.add(spot.id)
-                                    },
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Box(modifier = Modifier.size(54.dp)) {
-                                    SpotImageThumbnail(spot.imageUrl, spot.category, 12.dp, Modifier.fillMaxSize())
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.BottomEnd)
-                                            .size(18.dp)
-                                            .clip(CircleShape)
-                                            .background(RhymeColors.DarkPill),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text("${index + 1}", color = RhymeColors.DarkPillContent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                }
-
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clickable { onSpotClick(spot) }
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text(spot.name, style = MaterialTheme.typography.titleSmall, color = RhymeColors.InkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        CategoryBadgePill(spot.category)
-                                    }
-                                    Text("${spot.city}, ${spot.country} · ${spot.description}", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary, maxLines = 2)
-                                }
-
-                                Icon(
-                                    imageVector = if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                                    contentDescription = null,
-                                    tint = if (checked) RhymeColors.RhymeBlue else RhymeColors.BorderSubtle,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
+                    if (item.originalUrl.isNotBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(RhymeColors.SurfaceMuted)
+                                .bouncyClickable(haptic = true, onClick = onOpenExternalUrl)
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                contentDescription = null,
+                                tint = RhymeColors.InkPrimary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "Open ${item.sourceType.displayName}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = RhymeColors.InkPrimary
+                            )
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (lists.isNotEmpty()) {
-                            OutlinedButton(
-                                onClick = { showChooseListSheet = true },
-                                shape = RoundedCornerShape(24.dp),
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 13.dp)
-                            ) {
-                                Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Add to List")
-                            }
+                    matchedSpots.take(3).forEach { sp ->
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(RhymeColors.SurfaceElevated)
+                                .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(12.dp))
+                                .bouncyClickable(haptic = true) { onSpotClick(sp) }
+                                .padding(horizontal = 9.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_map_pin),
+                                contentDescription = null,
+                                tint = sp.category.accentColor(),
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = sp.name,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = RhymeColors.InkPrimary,
+                                maxLines = 1
+                            )
                         }
-
-                        RhymePrimaryPillButton(
-                            text = "Save Spots",
-                            badgeCount = selectedIds.size,
-                            enabled = selectedIds.isNotEmpty(),
-                            backgroundColor = RhymeColors.RhymeBlue,
-                            onClick = {
-                                val chosen = matchedSpots.filter { it.id in selectedIds }
-                                val listTitle = if (reel.city != "Worldwide") "${reel.city} Video Spots" else "Saved Video Spots"
-                                onSaveExtractedSpots(chosen, null, listTitle, reel.caption.take(50))
-                                activeExtractReel = null
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
                     }
                 }
-                Spacer(modifier = Modifier.height(12.dp))
-            }
-
-            if (showChooseListSheet) {
-                RelaxSelectionSheet(
-                    title = "Add Video Spots to List",
-                    options = lists.map { l ->
-                        SheetOptionItem(l.id, l.name, l.subtitle, R.drawable.ic_bookmark_filled)
-                    },
-                    selectedValue = null,
-                    onSelect = { chosenListId ->
-                        val chosen = matchedSpots.filter { it.id in selectedIds }
-                        onSaveExtractedSpots(chosen, chosenListId, null, reel.caption.take(50))
-                        activeExtractReel = null
-                    },
-                    onDismiss = { showChooseListSheet = false }
-                )
             }
         }
     }
 }
 
 @Composable
-private fun SocialReelVideoPage(
-    reel: ExploreReel,
-    isActivePage: Boolean,
-    isMuted: Boolean,
-    onToggleMute: () -> Unit,
-    onToggleLike: () -> Unit,
-    onToggleBookmark: () -> Unit,
-    onOpenOriginalPost: () -> Unit,
-    onExtractPlaces: () -> Unit
+private fun KindBadgePill(
+    kind: SavedInputKind,
+    sourceLabel: String,
+    modifier: Modifier = Modifier
+) {
+    val icon = when (kind) {
+        SavedInputKind.VIDEO -> Icons.Rounded.PlayCircle
+        SavedInputKind.SOCIAL_POST -> Icons.Rounded.Tag
+        SavedInputKind.WEB_LINK -> Icons.Rounded.Link
+        SavedInputKind.SCREENSHOT -> Icons.Rounded.Image
+        SavedInputKind.NOTE -> Icons.Rounded.Description
+    }
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xCC0F172A))
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Icon(imageVector = icon, contentDescription = null, tint = Color(0xFF7DD3FC), modifier = Modifier.size(13.dp))
+        Text(
+            text = sourceLabel,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}
+
+@Composable
+private fun InlineVaultVideoPlayer(
+    streamUri: String,
+    posterUri: String,
+    autoPlay: Boolean,
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var isPausedManually by remember(reel.id) { mutableStateOf(false) }
-    var isFastForward2x by remember { mutableStateOf(false) }
-    var playbackProgress by remember { mutableFloatStateOf(0f) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isPlaying by remember(streamUri) { mutableStateOf(autoPlay) }
+    var isMuted by remember { mutableStateOf(!autoPlay) }
 
-    val hasPlayableStream = reel.videoStreamUrl.isNotBlank()
-
-    val exoPlayer = remember(reel.id, reel.videoStreamUrl) {
-        if (!hasPlayableStream) null
-        else ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(reel.videoStreamUrl))
+    val exoPlayer = remember(streamUri) {
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItem(MediaItem.fromUri(streamUri))
             repeatMode = Player.REPEAT_MODE_ONE
             volume = if (isMuted) 0f else 1f
             prepare()
+            playWhenReady = autoPlay
         }
     }
 
-    LaunchedEffect(exoPlayer, isActivePage, isPausedManually) {
-        exoPlayer?.playWhenReady = isActivePage && !isPausedManually
+    LaunchedEffect(exoPlayer, isPlaying) {
+        exoPlayer.playWhenReady = isPlaying
     }
 
     LaunchedEffect(exoPlayer, isMuted) {
-        exoPlayer?.volume = if (isMuted) 0f else 1f
+        exoPlayer.volume = if (isMuted) 0f else 1f
     }
 
-    LaunchedEffect(exoPlayer, isFastForward2x) {
-        exoPlayer?.playbackParameters = PlaybackParameters(if (isFastForward2x) 2.0f else 1.0f)
-    }
-
-    LaunchedEffect(exoPlayer, isActivePage) {
-        if (exoPlayer != null && isActivePage) {
-            while (true) {
-                val dur = exoPlayer.duration.coerceAtLeast(1L)
-                val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                playbackProgress = if (dur > 0) (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
-                delay(200)
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> exoPlayer.pause()
+                Lifecycle.Event.ON_RESUME -> if (isPlaying) exoPlayer.play()
+                else -> Unit
             }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            exoPlayer.release()
         }
     }
 
-    DisposableEffect(exoPlayer) {
-        onDispose { exoPlayer?.release() }
-    }
-
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .pointerInput(reel.id) {
-                detectTapGestures(
-                    onTap = { isPausedManually = !isPausedManually },
-                    onPress = {
-                        val releasedQuickly = withTimeoutOrNull(260) { tryAwaitRelease() }
-                        if (releasedQuickly == null) {
-                            isFastForward2x = true
-                            tryAwaitRelease()
-                            isFastForward2x = false
-                        }
-                    }
-                )
-            }
+        modifier = modifier.clickable { isPlaying = !isPlaying }
     ) {
-        // Poster / thumbnail backdrop while stream buffers or for non-mp4 social links
-        SpotImageThumbnail(
-            imageUrl = reel.coverUrl,
-            cornerRadius = 0.dp,
-            modifier = Modifier.fillMaxSize()
-        )
-
-        if (exoPlayer != null) {
-            AndroidView(
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        useController = false
-                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                        player = exoPlayer
-                    }
-                },
-                update = { view ->
-                    if (view.player != exoPlayer) view.player = exoPlayer
-                },
+        if (posterUri.isNotBlank()) {
+            AsyncImage(
+                model = posterUri,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
         }
 
-        // Cinema scrim gradient
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0.0f to Color(0x77000000),
-                        0.32f to Color.Transparent,
-                        0.64f to Color(0x55000000),
-                        1.0f to Color(0xDD000000)
-                    )
-                )
+        AndroidView(
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    useController = false
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    player = exoPlayer
+                }
+            },
+            update = { view ->
+                if (view.player != exoPlayer) view.player = exoPlayer
+            },
+            modifier = Modifier.fillMaxSize()
         )
 
-        // Center Pause / 2x Speed Pill Indicator
-        AnimatedVisibility(
-            visible = isPausedManually || isFastForward2x,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.Center)
-        ) {
-            Row(
+        if (!isPlaying) {
+            Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(Color(0xAA000000))
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .align(Alignment.Center)
+                    .size(54.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xAA0F172A))
+                    .border(1.5.dp, Color.White.copy(alpha = 0.8f), CircleShape),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = if (isFastForward2x) Icons.Rounded.FastForward else Icons.Rounded.PlayArrow,
-                    contentDescription = null,
-                    tint = Color.White
-                )
-                Text(
-                    text = if (isFastForward2x) "2x Speed" else "Paused",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = Color.White
-                )
+                Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = Color.White, modifier = Modifier.size(30.dp))
             }
         }
 
-        // Right-side Action Stack (Mute, Like, Bookmark, Source Link)
-        Column(
+        Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = 188.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(18.dp)
+                .padding(12.dp)
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(Color(0xAA0F172A))
+                .bouncyClickable(haptic = true) { isMuted = !isMuted },
+            contentAlignment = Alignment.Center
         ) {
-            if (hasPlayableStream) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.bouncyClickable(haptic = true, onClick = onToggleMute)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .background(Color(0x88000000)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
-                            contentDescription = "Audio",
-                            tint = Color.White,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(if (isMuted) "Muted" else "Sound", style = MaterialTheme.typography.labelSmall, color = Color.White)
-                }
-            }
-
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.bouncyClickable(haptic = true, onClick = onToggleLike)
-            ) {
-                Icon(
-                    imageVector = if (reel.isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    contentDescription = "Like",
-                    tint = if (reel.isLiked) RhymeColors.CatAttractions else Color.White,
-                    modifier = Modifier.size(30.dp)
-                )
-                Text("${reel.likesCount}", style = MaterialTheme.typography.labelMedium, color = Color.White)
-            }
-
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.bouncyClickable(haptic = true, onClick = onToggleBookmark)
-            ) {
-                Icon(
-                    imageVector = if (reel.isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                    contentDescription = "Bookmark",
-                    tint = if (reel.isBookmarked) RhymeColors.RhymeBlue else Color.White,
-                    modifier = Modifier.size(30.dp)
-                )
-                Text("Save", style = MaterialTheme.typography.labelSmall, color = Color.White)
-            }
-
-            if (reel.originalPostUrl.isNotBlank()) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.bouncyClickable(haptic = true, onClick = onOpenOriginalPost)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.OpenInNew,
-                        contentDescription = "Open Source Post",
-                        tint = Color.White,
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Text(reel.sourcePlatform, style = MaterialTheme.typography.labelSmall, color = Color.White)
-                }
-            }
+            Icon(
+                imageVector = if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                contentDescription = "Mute toggle",
+                tint = Color.White,
+                modifier = Modifier.size(18.dp)
+            )
         }
+    }
+}
 
-        // Creator Info + Caption + "Match Places in Video >" Frosted Pill
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SavedVaultDetailViewerSheet(
+    item: SavedInputItem,
+    trips: List<Trip>,
+    linkedTrip: Trip?,
+    matchedSpots: List<Spot>,
+    onDismiss: () -> Unit,
+    onOpenExternalUrl: () -> Unit,
+    onAssignToTrip: (String?) -> Unit,
+    onOpenTrip: (String) -> Unit,
+    onSpotClick: (Spot) -> Unit,
+    onCopyContent: (String) -> Unit,
+    onDelete: () -> Unit
+) {
+    var showAssignTripSheet by remember { mutableStateOf(false) }
+    val allImages = remember(item) {
+        listOfNotNull(item.thumbnailOrImageUri.takeIf { it.isNotBlank() }) + item.extraImageUris
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = RhymeColors.SurfaceWhite,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
         Column(
             modifier = Modifier
-                .align(Alignment.BottomStart)
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
-                .padding(start = 18.dp, end = 18.dp, bottom = 92.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                KindBadgePill(kind = item.kind, sourceLabel = item.sourceType.displayName)
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = RhymeColors.InkPrimary)
+                }
+            }
+
+            if (item.videoStreamUrl.isNotBlank()) {
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(Color(reel.accentHex))
-                        .border(1.5.dp, Color.White, CircleShape),
-                    contentAlignment = Alignment.Center
+                        .fillMaxWidth()
+                        .height(320.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Color(0xFF0B0F17))
                 ) {
-                    Text(
-                        reel.creatorHandle.removePrefix("@").take(2).uppercase(),
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
+                    InlineVaultVideoPlayer(
+                        streamUri = item.videoStreamUrl,
+                        posterUri = item.thumbnailOrImageUri,
+                        autoPlay = true,
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
-                Column {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(reel.creatorHandle, style = MaterialTheme.typography.titleSmall, color = Color.White)
-                        if (reel.countryCode.isNotBlank()) {
-                            CountryIsoBadge(reel.countryCode)
+            } else if (allImages.isNotEmpty()) {
+                if (allImages.size == 1) {
+                    AsyncImage(
+                        model = allImages.first(),
+                        contentDescription = item.title,
+                        contentScale = if (item.kind == SavedInputKind.SCREENSHOT) ContentScale.Fit else ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 190.dp, max = 380.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(RhymeColors.SurfaceMuted)
+                    )
+                } else {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(allImages) { uriStr ->
+                            AsyncImage(
+                                model = uriStr,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .width(240.dp)
+                                    .height(310.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(RhymeColors.SurfaceMuted)
+                            )
                         }
                     }
-                    Text(
-                        text = "${reel.sourcePlatform} · ${reel.city} · ${reel.viewsText}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.82f)
-                    )
                 }
             }
 
             Text(
-                text = reel.caption,
-                style = MaterialTheme.typography.bodyMedium,
-                color = Color.White,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(end = 54.dp)
+                text = item.title,
+                style = MaterialTheme.typography.headlineSmall,
+                color = RhymeColors.InkPrimary
             )
 
+            if (item.captionOrBody.isNotBlank()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(if (item.kind == SavedInputKind.NOTE) RhymeColors.WarmNoteBg else RhymeColors.SurfaceElevated)
+                        .border(
+                            1.dp,
+                            if (item.kind == SavedInputKind.NOTE) RhymeColors.WarmNoteBorder else RhymeColors.BorderSubtle,
+                            RoundedCornerShape(18.dp)
+                        )
+                        .padding(14.dp)
+                ) {
+                    Text(
+                        text = item.captionOrBody,
+                        style = if (item.kind == SavedInputKind.NOTE) {
+                            MaterialTheme.typography.bodyLarge.copy(fontFamily = CaveatFamily, fontSize = 21.sp)
+                        } else {
+                            MaterialTheme.typography.bodyMedium
+                        },
+                        color = RhymeColors.InkPrimary
+                    )
+                }
+            }
+
+            // Action Buttons: Open Original Link / Assign Trip / Copy
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(Color(0xE8F8FAFC))
-                    .border(1.dp, Color.White.copy(alpha = 0.7f), RoundedCornerShape(24.dp))
-                    .bouncyClickable(haptic = true, onClick = onExtractPlaces)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (item.originalUrl.isNotBlank()) {
+                    Button(
+                        onClick = onOpenExternalUrl,
+                        shape = RoundedCornerShape(18.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = RhymeColors.RhymeBlue),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 11.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Open ${item.sourceType.displayName}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = { showAssignTripSheet = true },
+                    shape = RoundedCornerShape(18.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 11.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(painter = painterResource(R.drawable.ic_tab_trip), contentDescription = null, tint = RhymeColors.InkPrimary, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = linkedTrip?.title ?: "Link to Trip",
+                        color = RhymeColors.InkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        val payload = item.originalUrl.ifBlank { item.captionOrBody.ifBlank { item.title } }
+                        onCopyContent(payload)
+                    },
+                    shape = RoundedCornerShape(18.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 11.dp)
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", modifier = Modifier.size(16.dp))
+                }
+            }
+
+            if (linkedTrip != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(RhymeColors.RhymeBlueSoft)
+                        .bouncyClickable(haptic = true) { onOpenTrip(linkedTrip.id) }
+                        .padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Saved for ${linkedTrip.title}", style = MaterialTheme.typography.titleSmall, color = RhymeColors.RhymeBlueDark)
+                        Text("${linkedTrip.destination} · Tap to open trip itinerary", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)
+                    }
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = RhymeColors.RhymeBlueDark)
+                }
+            }
+
+            if (matchedSpots.isNotEmpty()) {
+                Text(
+                    text = "Places from this ${item.kind.label.lowercase(Locale.US)} (${matchedSpots.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = RhymeColors.InkPrimary
+                )
+                matchedSpots.forEach { sp ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(RhymeColors.SurfaceElevated)
+                            .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(16.dp))
+                            .bouncyClickable { onSpotClick(sp) }
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        SpotImageThumbnail(sp.imageUrl, sp.category, 10.dp, Modifier.size(46.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(sp.name, style = MaterialTheme.typography.titleSmall, color = RhymeColors.InkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${sp.city}, ${sp.country} · ${sp.category.label}", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary, maxLines = 1)
+                        }
+                        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = RhymeColors.InkTertiary)
+                    }
+                }
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(
+                    onClick = onDelete,
+                    colors = ButtonDefaults.textButtonColors(contentColor = RhymeColors.DangerRed)
+                ) {
+                    Icon(painter = painterResource(R.drawable.ic_trash_fill), contentDescription = null, tint = Color.Unspecified, modifier = Modifier.size(17.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Remove from Vault")
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+    }
+
+    if (showAssignTripSheet) {
+        val opts = buildList {
+            add(SheetOptionItem<String?>(null, "General Vault (No specific trip)", "Keep in your main Saved Vault", R.drawable.ic_globe_outline))
+            trips.forEach { t ->
+                add(SheetOptionItem<String?>(t.id, t.title, "${t.destination}, ${t.country}", R.drawable.ic_tab_trip))
+            }
+        }
+        RelaxSelectionSheet(
+            title = "Link Item to Trip",
+            options = opts,
+            selectedValue = item.tripId,
+            onSelect = { onAssignToTrip(it) },
+            onDismiss = { showAssignTripSheet = false }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun VaultQuickAddModalSheet(
+    trips: List<Trip>,
+    defaultTripId: String?,
+    onDismiss: () -> Unit,
+    onSaveLinkOrNote: (rawInput: String, title: String, tripId: String?) -> Unit,
+    onSavePickedMedia: (uris: List<Uri>, caption: String, tripId: String?, isVideo: Boolean) -> Unit,
+    onOpenFullSpotExtractor: () -> Unit
+) {
+    val context = LocalContext.current
+    var textInput by remember { mutableStateOf("") }
+    var customTitle by remember { mutableStateOf("") }
+    var chosenTripId by remember { mutableStateOf(defaultTripId) }
+
+    val videoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            onSavePickedMedia(listOf(uri), customTitle.ifBlank { textInput }, chosenTripId, true)
+        }
+    }
+
+    val screenshotPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 9)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            onSavePickedMedia(uris, customTitle.ifBlank { textInput }, chosenTripId, false)
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = RhymeColors.SurfaceWhite,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_location_scan),
-                        contentDescription = null,
-                        tint = Color(0xFF0F172A),
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = if (reel.city != "Worldwide") "Match Places in ${reel.city}" else "Extract Places from Video",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = Color(0xFF0F172A)
-                    )
+                Column {
+                    Text("Save to Your Vault", style = MaterialTheme.typography.headlineSmall, color = RhymeColors.InkPrimary)
+                    Text("Keep any video, post, link, screenshot or note for your trips", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)
                 }
-                Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = Color(0xFF475569))
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = RhymeColors.InkPrimary)
+                }
             }
 
-            if (hasPlayableStream) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.24f))
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .fillMaxWidth(playbackProgress)
-                            .clip(CircleShape)
-                            .background(RhymeColors.RhymeBlue)
-                    )
+            if (trips.isNotEmpty()) {
+                Text("Link to Trip (optional)", style = MaterialTheme.typography.labelMedium, color = RhymeColors.InkSecondary)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        FilterChip(
+                            selected = chosenTripId == null,
+                            onClick = { chosenTripId = null },
+                            label = { Text("All / Unassigned") }
+                        )
+                    }
+                    items(trips, key = { it.id }) { t ->
+                        FilterChip(
+                            selected = chosenTripId == t.id,
+                            onClick = { chosenTripId = t.id },
+                            label = { Text(t.title) }
+                        )
+                    }
                 }
+            }
+
+            OutlinedTextField(
+                value = customTitle,
+                onValueChange = { customTitle = it },
+                label = { Text("Title (optional)") },
+                placeholder = { Text("e.g. Kyoto Ramen Reel, Flight Confirmation, Packing Note...") },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            OutlinedTextField(
+                value = textInput,
+                onValueChange = { textInput = it },
+                placeholder = { Text("Paste a TikTok, Instagram, YouTube, Maps or blog link — or write a trip note...") },
+                trailingIcon = {
+                    TextButton(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            val clip = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                            if (!clip.isNullOrBlank()) textInput = clip
+                        }
+                    ) {
+                        Text("Paste", color = RhymeColors.RhymeBlue, fontWeight = FontWeight.SemiBold)
+                    }
+                },
+                maxLines = 5,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 104.dp)
+            )
+
+            RhymePrimaryPillButton(
+                text = "Save Link / Note to Vault",
+                enabled = textInput.isNotBlank(),
+                backgroundColor = RhymeColors.RhymeBlue,
+                onClick = { onSaveLinkOrNote(textInput, customTitle, chosenTripId) },
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = {
+                        videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                    },
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Pick Video")
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        screenshotPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Pick Screenshots")
+                }
+            }
+
+            HorizontalDivider(color = RhymeColors.BorderSubtle)
+
+            TextButton(
+                onClick = onOpenFullSpotExtractor,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(painter = painterResource(R.drawable.ic_location_scan), contentDescription = null, tint = RhymeColors.RhymeBlue, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Also extract & pin places onto your map →", color = RhymeColors.RhymeBlue)
             }
         }
     }

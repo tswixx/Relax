@@ -3,6 +3,7 @@ package travel.rhyme.app.ui.screens
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -68,10 +69,27 @@ fun AddImportModalSheet(
     onConsumeSharedText: () -> Unit,
     onConsumeSharedImages: () -> Unit,
     onImportShareCode: (String) -> Boolean,
+    onShowToast: (String) -> Unit,
     onDismiss: () -> Unit,
     onStartCreateTrip: () -> Unit,
-    onSaveExtractedSpots: (List<Spot>, String?, String?, String, SourceType) -> Unit,
-    onSaveAsTrip: (DestinationOption, Int, List<Spot>, String) -> Unit
+    onSaveExtractedSpots: (
+        spots: List<Spot>,
+        listId: String?,
+        newListName: String?,
+        title: String,
+        sourceType: SourceType,
+        rawInput: String,
+        persistedMediaUris: List<String>
+    ) -> Unit,
+    onSaveAsTrip: (
+        dest: DestinationOption,
+        days: Int,
+        spots: List<Spot>,
+        title: String,
+        rawInput: String,
+        sourceType: SourceType,
+        persistedMediaUris: List<String>
+    ) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -91,6 +109,8 @@ fun AddImportModalSheet(
     var textInput by remember { mutableStateOf(initialSharedText.orEmpty()) }
     var activeSourceType by remember { mutableStateOf(SourceType.NOTES) }
     var extractedTitle by remember { mutableStateOf("") }
+    var lastRawInput by remember { mutableStateOf("") }
+    val persistedVaultUris = remember { mutableStateListOf<String>() }
     var isExtractionDone by remember { mutableStateOf(false) }
     val extractedSpots = remember { mutableStateListOf<Spot>() }
     val selectedReviewIds = remember { mutableStateListOf<String>() }
@@ -105,9 +125,14 @@ fun AddImportModalSheet(
         }
     }
 
+    BackHandler(enabled = mode != ImportFlowMode.MENU && mode != ImportFlowMode.SCANNING) {
+        mode = ImportFlowMode.MENU
+    }
+
     LaunchedEffect(initialSharedText) {
         if (!initialSharedText.isNullOrBlank()) {
             textInput = initialSharedText
+            mode = if (initialSharedText.contains("http", true)) ImportFlowMode.LINK else ImportFlowMode.NOTES
             onConsumeSharedText()
         }
     }
@@ -116,6 +141,7 @@ fun AddImportModalSheet(
         if (initialSharedImages.isNotEmpty()) {
             pickedImageUris.clear()
             pickedImageUris.addAll(initialSharedImages)
+            mode = ImportFlowMode.SCREENSHOT
             onConsumeSharedImages()
         }
     }
@@ -123,6 +149,8 @@ fun AddImportModalSheet(
     fun runRealExtraction(input: String, source: SourceType) {
         if (input.isBlank()) return
         activeSourceType = source
+        lastRawInput = input
+        persistedVaultUris.clear()
         isExtractionDone = false
         mode = ImportFlowMode.SCANNING
         scope.launch {
@@ -147,17 +175,25 @@ fun AddImportModalSheet(
         isExtractionDone = false
         mode = ImportFlowMode.SCANNING
         scope.launch {
-            val ocrText = if (pickedImageUris.isNotEmpty()) {
-                SocialMediaService.extractTextFromScreenshots(context, pickedImageUris.toList())
+            val snapshotUris = pickedImageUris.toList()
+            val savedMediaPaths = if (snapshotUris.isNotEmpty()) {
+                SocialMediaService.persistMediaUrisToLocalVault(context, snapshotUris, "jpg")
+            } else emptyList()
+            persistedVaultUris.clear()
+            persistedVaultUris.addAll(savedMediaPaths)
+
+            val ocrText = if (snapshotUris.isNotEmpty()) {
+                SocialMediaService.extractTextFromScreenshots(context, snapshotUris)
             } else ""
             val combined = listOf(ocrText, textInput).filter { it.isNotBlank() }.joinToString("\n")
+            lastRawInput = combined
             val (title, parsed) = SmartLocationParser.extractSpotsFromAnyInput(
                 rawInput = combined,
                 sourceType = SourceType.SCREENSHOT,
                 geoData = geoData,
                 existingCatalog = allSpots
             )
-            extractedTitle = title.ifBlank { "Scanned Screenshots (${pickedImageUris.size})" }
+            extractedTitle = title.ifBlank { "Scanned Screenshots (${snapshotUris.size})" }
             extractedSpots.clear()
             extractedSpots.addAll(parsed)
             selectedReviewIds.clear()
@@ -175,7 +211,9 @@ fun AddImportModalSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
+                .imePadding()
                 .padding(top = 16.dp, bottom = 12.dp)
         ) {
             when (mode) {
@@ -244,6 +282,11 @@ fun AddImportModalSheet(
                 ImportFlowMode.MAPS_LIST -> ImportMapsListStep(
                     urlText = textInput,
                     onUrlChange = { textInput = it },
+                    onPasteClipboard = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        val clip = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                        if (!clip.isNullOrBlank()) textInput = clip
+                    },
                     onBack = { mode = ImportFlowMode.MENU },
                     onExtract = { runRealExtraction(textInput, SourceType.GOOGLE_MAPS) }
                 )
@@ -260,6 +303,8 @@ fun AddImportModalSheet(
                     onJoin = {
                         if (onImportShareCode(textInput)) {
                             onDismiss()
+                        } else {
+                            onShowToast("Invalid Relax share code")
                         }
                     }
                 )
@@ -281,7 +326,7 @@ fun AddImportModalSheet(
                     lists = lists,
                     onBack = { mode = ImportFlowMode.MENU },
                     onSaveManualSpot = { newSpot, chosenListId ->
-                        onSaveExtractedSpots(listOf(newSpot), chosenListId, null, "Added by You", SourceType.MANUAL)
+                        onSaveExtractedSpots(listOf(newSpot), chosenListId, null, "Added by You", SourceType.MANUAL, "", emptyList())
                         onDismiss()
                     }
                 )
@@ -312,26 +357,39 @@ fun AddImportModalSheet(
                     onClose = onDismiss,
                     onSaveToList = { chosenListId, newListName ->
                         val chosen = extractedSpots.filter { it.id in selectedReviewIds }
-                        onSaveExtractedSpots(chosen, chosenListId, newListName, extractedTitle, activeSourceType)
+                        onSaveExtractedSpots(
+                            chosen,
+                            chosenListId,
+                            newListName,
+                            extractedTitle,
+                            activeSourceType,
+                            lastRawInput,
+                            persistedVaultUris.toList()
+                        )
                         onDismiss()
                     },
                     onSaveTripFromExtracted = { dayCount ->
                         val chosen = extractedSpots.filter { it.id in selectedReviewIds }
-                        val lead = chosen.firstOrNull()
-                        val dest = if (lead != null) {
-                            DestinationOption(
-                                city = lead.city,
-                                subtitle = lead.country,
-                                country = lead.country,
-                                countryCode = lead.countryCode,
-                                lat = lead.lat,
-                                lng = lead.lng,
-                                coverUrl = lead.imageUrl.ifBlank { geoData.countryPhotos[lead.countryCode]?.url.orEmpty() }
-                            )
-                        } else {
-                            DestinationOption("Custom Trip", "", "International", "", 0.0, 0.0)
-                        }
-                        onSaveAsTrip(dest, dayCount, chosen, extractedTitle)
+                        if (chosen.isEmpty()) return@ImportedReviewStep
+                        val lead = chosen.first()
+                        val dest = DestinationOption(
+                            city = lead.city,
+                            subtitle = lead.country,
+                            country = lead.country,
+                            countryCode = lead.countryCode,
+                            lat = lead.lat,
+                            lng = lead.lng,
+                            coverUrl = lead.imageUrl.ifBlank { geoData.countryPhotos[lead.countryCode]?.url.orEmpty() }
+                        )
+                        onSaveAsTrip(
+                            dest,
+                            dayCount,
+                            chosen,
+                            extractedTitle,
+                            lastRawInput,
+                            activeSourceType,
+                            persistedVaultUris.toList()
+                        )
                         onDismiss()
                     }
                 )
@@ -376,6 +434,7 @@ private fun ImportMainMenu(
                 title = "Import via Link",
                 subtitle = "TikTok, YouTube, IG & blogs",
                 iconRes = R.drawable.ic_import_url,
+                iconTint = RhymeColors.RhymeBlue,
                 bg = RhymeColors.RhymeBlueSoft,
                 onClick = onSelectLink,
                 modifier = Modifier.weight(1f)
@@ -384,6 +443,7 @@ private fun ImportMainMenu(
                 title = "Import Notes",
                 subtitle = "Geocode your text lists",
                 iconRes = R.drawable.ic_import_notes,
+                iconTint = Color.Unspecified,
                 bg = RhymeColors.WarmNoteBg,
                 onClick = onSelectNotes,
                 modifier = Modifier.weight(1f)
@@ -395,6 +455,7 @@ private fun ImportMainMenu(
                 title = "Screenshots OCR",
                 subtitle = "Scan saved photos for places",
                 iconRes = R.drawable.ic_import_image,
+                iconTint = Color.Unspecified,
                 bg = RhymeColors.CatAttractionsBg,
                 onClick = onSelectScreenshot,
                 modifier = Modifier.weight(1f)
@@ -403,6 +464,7 @@ private fun ImportMainMenu(
                 title = "Google Maps Pin/List",
                 subtitle = "Exact @lat,lng & place URLs",
                 iconRes = R.drawable.ic_location_scan,
+                iconTint = RhymeColors.SuccessGreen,
                 bg = RhymeColors.SuccessGreenBg,
                 onClick = onSelectMapsList,
                 modifier = Modifier.weight(1f)
@@ -465,6 +527,7 @@ private fun ImportOptionTile(
     title: String,
     subtitle: String,
     iconRes: Int,
+    iconTint: Color,
     bg: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -483,7 +546,7 @@ private fun ImportOptionTile(
                 .background(RhymeColors.SurfaceWhite),
             contentAlignment = Alignment.Center
         ) {
-            Icon(painter = painterResource(iconRes), contentDescription = null, tint = Color.Unspecified, modifier = Modifier.size(20.dp))
+            Icon(painter = painterResource(iconRes), contentDescription = null, tint = iconTint, modifier = Modifier.size(20.dp))
         }
         Spacer(modifier = Modifier.height(14.dp))
         Text(title, style = MaterialTheme.typography.titleSmall, color = RhymeColors.InkPrimary)
@@ -675,6 +738,7 @@ private fun ImportLinkStep(
 private fun ImportMapsListStep(
     urlText: String,
     onUrlChange: (String) -> Unit,
+    onPasteClipboard: () -> Unit,
     onBack: () -> Unit,
     onExtract: () -> Unit
 ) {
@@ -706,6 +770,11 @@ private fun ImportMapsListStep(
             value = urlText,
             onValueChange = onUrlChange,
             placeholder = { Text("https://maps.app.goo.gl/... or https://google.com/maps/place/...") },
+            trailingIcon = {
+                TextButton(onClick = onPasteClipboard) {
+                    Text("Paste", color = RhymeColors.RhymeBlue, fontWeight = FontWeight.SemiBold)
+                }
+            },
             singleLine = true,
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier.fillMaxWidth()
@@ -901,6 +970,7 @@ private fun ManualAddPlaceStep(
     var customCity by remember { mutableStateOf("") }
     var category by remember { mutableStateOf(SpotCategory.CAFE) }
     var targetListId by remember { mutableStateOf<String?>(lists.firstOrNull()?.id) }
+    var isSavingCustom by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(searchQuery) {
@@ -1025,13 +1095,26 @@ private fun ManualAddPlaceStep(
                 }
             }
             RhymePrimaryPillButton(
-                text = "Geocode & Save Custom Place",
-                enabled = customName.isNotBlank() && customCity.isNotBlank(),
+                text = if (isSavingCustom) "Geocoding..." else "Geocode & Save Custom Place",
+                enabled = customName.isNotBlank() && customCity.isNotBlank() && !isSavingCustom,
                 backgroundColor = RhymeColors.RhymeBlue,
                 onClick = {
+                    if (isSavingCustom) return@RhymePrimaryPillButton
+                    isSavingCustom = true
                     scope.launch {
-                        val cityOpt = WorldPlacesService.searchCitiesAndTownsWorldwide(customCity.trim(), geoData, limit = 1).firstOrNull()
-                        val spot = Spot(
+                        val exactVenue = WorldPlacesService.searchPlacesWorldwide(
+                            query = "${customName.trim()} ${customCity.trim()}",
+                            limit = 1
+                        ).firstOrNull()
+                        val cityOpt = if (exactVenue == null) {
+                            WorldPlacesService.searchCitiesAndTownsWorldwide(customCity.trim(), geoData, limit = 1).firstOrNull()
+                        } else null
+                        val spot = exactVenue?.copy(
+                            name = customName.trim(),
+                            category = category,
+                            sourceType = SourceType.MANUAL,
+                            createdAt = System.currentTimeMillis()
+                        ) ?: Spot(
                             id = "spot_${UUID.randomUUID().toString().take(8)}",
                             name = customName.trim(),
                             description = "Saved in ${cityOpt?.city ?: customCity.trim()}, ${cityOpt?.country ?: "World"}",
@@ -1071,8 +1154,14 @@ private fun ImportedReviewStep(
     var viewTab by remember { mutableStateOf("Spots") }
     var showTargetListSheet by remember { mutableStateOf(false) }
 
-    val previewDays = remember(spots) {
-        SmartLocationParser.buildOptimizedDays(spots, dayCount = (spots.size / 3).coerceIn(1, 5))
+    val selectedSpotsForPreview = remember(spots, selectedIds.toList()) {
+        spots.filter { it.id in selectedIds }
+    }
+    val previewDays = remember(selectedSpotsForPreview) {
+        SmartLocationParser.buildOptimizedDays(
+            selectedSpotsForPreview,
+            dayCount = (selectedSpotsForPreview.size / 3).coerceIn(1, 5)
+        )
     }
     val spotMap = remember(spots) { spots.associateBy { it.id } }
 
@@ -1205,6 +1294,7 @@ private fun ImportedReviewStep(
                 if (lists.isNotEmpty()) {
                     OutlinedButton(
                         onClick = { showTargetListSheet = true },
+                        enabled = selectedIds.isNotEmpty(),
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier.height(50.dp)
                     ) {
@@ -1276,6 +1366,7 @@ private fun ImportedReviewStep(
 
             RhymePrimaryPillButton(
                 text = "Create ${previewDays.size}-Day Trip",
+                enabled = selectedIds.isNotEmpty(),
                 onClick = { onSaveTripFromExtracted(previewDays.size) },
                 modifier = Modifier.fillMaxWidth()
             )

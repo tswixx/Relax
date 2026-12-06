@@ -1,5 +1,6 @@
 package travel.rhyme.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.*
 import androidx.compose.animation.core.spring
@@ -88,9 +89,13 @@ fun CreateTripWizardScreen(
     var customNotes by remember { mutableStateOf("") }
 
     val effectiveDayCount = if (isFlexibleDates) {
-        flexibleDayCount
+        flexibleDayCount.coerceIn(1, 30)
     } else {
-        (ChronoUnit.DAYS.between(startDate, endDate).toInt() + 1).coerceIn(1, 21)
+        (ChronoUnit.DAYS.between(startDate, endDate).toInt() + 1).coerceIn(1, 30)
+    }
+
+    BackHandler(enabled = step > 0) {
+        if (step < 6) step-- else onClose()
     }
 
     val fmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
@@ -100,13 +105,18 @@ fun CreateTripWizardScreen(
         "${startDate.format(fmt)} - ${endDate.format(fmt)}"
     }
 
-    // Whenever user picks a destination city/town, populate saved spots + discover real places in THAT exact city!
-    LaunchedEffect(destination.city, destination.countryCode) {
+    // Whenever user picks a destination city/town or updates interests, populate saved spots + discover real places!
+    LaunchedEffect(destination.city, destination.countryCode, selectedInterests.toList()) {
+        val prevSelectedCustom = candidateSpots.filter { it.id in selectedSpotIds && !it.city.equals(destination.city, true).not() }
         candidateSpots.clear()
         selectedSpotIds.clear()
         val savedInCity = allSpots.filter { it.city.equals(destination.city, true) }
         candidateSpots.addAll(savedInCity)
         savedInCity.forEach { selectedSpotIds.add(it.id) }
+        prevSelectedCustom.forEach { sp ->
+            if (candidateSpots.none { it.id == sp.id }) candidateSpots.add(sp)
+            if (sp.id !in selectedSpotIds) selectedSpotIds.add(sp.id)
+        }
 
         isDiscoveringCitySpots = true
         val discovered = WorldPlacesService.discoverRealSpotsForCity(
@@ -214,8 +224,9 @@ fun CreateTripWizardScreen(
                     geoData = geoData,
                     allSpots = allSpots,
                     onSelectDestination = { dest ->
+                        val prevDefaultTitle = "${destination.city} Trip"
                         destination = dest
-                        if (customTripTitle.isBlank()) {
+                        if (customTripTitle.isBlank() || customTripTitle == prevDefaultTitle) {
                             customTripTitle = "${dest.city} Trip"
                         }
                         step = 1
@@ -240,6 +251,8 @@ fun CreateTripWizardScreen(
                     dateRangeText = dateRangeText,
                     dayCount = effectiveDayCount,
                     selectedInterests = selectedInterests,
+                    onEditWhere = { step = 0 },
+                    onEditWhen = { step = 1 },
                     onToggleInterest = { item ->
                         if (item in selectedInterests) selectedInterests.remove(item) else selectedInterests.add(item)
                     },
@@ -252,6 +265,7 @@ fun CreateTripWizardScreen(
                 3 -> StepLodgingWorldwideCard(
                     destination = destination,
                     selectedType = selectedLodgingType,
+                    onEditWhere = { step = 0 },
                     onSelectType = { type ->
                         selectedLodgingType = type
                         if (type == LodgingType.NONE) {
@@ -324,7 +338,11 @@ fun CreateTripWizardScreen(
                         .background(RhymeColors.SurfaceWhite)
                         .bouncyClickable {
                             when (step) {
-                                1 -> flexibleDayCount = 4
+                                1 -> {
+                                    flexibleDayCount = 4
+                                    startDate = LocalDate.now().plusDays(14)
+                                    endDate = LocalDate.now().plusDays(17)
+                                }
                                 2 -> selectedInterests.clear()
                                 3 -> chosenLodging = null
                                 4 -> selectedSpotIds.clear()
@@ -556,7 +574,7 @@ private fun StepWhenWheelCard(
 
 private data class InterestTileItem(
     val label: String,
-    @DrawableRes val iconRes: Int
+    @param:DrawableRes val iconRes: Int
 )
 
 @Composable
@@ -565,6 +583,8 @@ private fun StepInterestsCard(
     dateRangeText: String,
     dayCount: Int,
     selectedInterests: List<String>,
+    onEditWhere: () -> Unit,
+    onEditWhen: () -> Unit,
     onToggleInterest: (String) -> Unit,
     onSurpriseMe: () -> Unit
 ) {
@@ -577,9 +597,12 @@ private fun StepInterestsCard(
         InterestTileItem("Shopping", R.drawable.ic_cat_shopping)
     )
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        CollapsedDestinationRow(destination = destination, onClick = {})
-        CollapsedSummaryRow(label = "When", valueText = "$dayCount Days · $dateRangeText", isAccent = false, onClick = {})
+    Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        CollapsedDestinationRow(destination = destination, onClick = onEditWhere)
+        CollapsedSummaryRow(label = "When", valueText = "$dayCount Days · $dateRangeText", isAccent = false, onClick = onEditWhen)
 
         Column(
             modifier = Modifier
@@ -617,7 +640,7 @@ private fun StepInterestsCard(
                             Icon(
                                 painter = painterResource(item.iconRes),
                                 contentDescription = null,
-                                tint = Color.Unspecified,
+                                tint = if (item.iconRes == R.drawable.ic_vibe_museum) RhymeColors.RhymeBlue else Color.Unspecified,
                                 modifier = Modifier.size(20.dp)
                             )
                             Text(item.label, style = MaterialTheme.typography.titleSmall, color = RhymeColors.InkPrimary)
@@ -647,6 +670,7 @@ private fun StepInterestsCard(
 private fun StepLodgingWorldwideCard(
     destination: DestinationOption,
     selectedType: LodgingType,
+    onEditWhere: () -> Unit,
     onSelectType: (LodgingType) -> Unit,
     hotelQuery: String,
     onHotelQueryChange: (String) -> Unit,
@@ -687,7 +711,7 @@ private fun StepLodgingWorldwideCard(
         modifier = Modifier.verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        CollapsedDestinationRow(destination = destination, onClick = {})
+        CollapsedDestinationRow(destination = destination, onClick = onEditWhere)
 
         Column(
             modifier = Modifier
@@ -722,7 +746,12 @@ private fun StepLodgingWorldwideCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Icon(painter = painterResource(iconRes), contentDescription = null, tint = Color.Unspecified, modifier = Modifier.size(20.dp))
+                    Icon(
+                        painter = painterResource(iconRes),
+                        contentDescription = null,
+                        tint = if (iconRes == R.drawable.ic_clock) RhymeColors.InkSecondary else Color.Unspecified,
+                        modifier = Modifier.size(20.dp)
+                    )
                     Text(type.label, style = MaterialTheme.typography.titleSmall, color = RhymeColors.InkPrimary)
                 }
             }
@@ -800,14 +829,32 @@ private fun StepChooseAndSearchSpotsCard(
     onAddSearchedSpot: (Spot) -> Unit,
     onToggleSpot: (String) -> Unit
 ) {
-    val scope = rememberCoroutineScope()
     var placeSearchQuery by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<Spot>>(emptyList()) }
     var isSearchingPlaces by remember { mutableStateOf(false) }
 
-    val filteredSpots = remember(candidateSpots.size, activeCategory) {
-        if (activeCategory == "All") candidateSpots.toList()
-        else candidateSpots.filter { it.category.label.equals(activeCategory, true) }
+    LaunchedEffect(placeSearchQuery, destination.city) {
+        val q = placeSearchQuery.trim()
+        if (q.length < 2) {
+            searchResults = emptyList()
+            isSearchingPlaces = false
+            return@LaunchedEffect
+        }
+        isSearchingPlaces = true
+        delay(260)
+        searchResults = WorldPlacesService.searchPlacesWorldwide(
+            query = "$q ${destination.city}",
+            biasLat = destination.lat,
+            biasLng = destination.lng,
+            limit = 6
+        )
+        isSearchingPlaces = false
+    }
+
+    val allCandidateSnapshot = candidateSpots.toList()
+    val filteredSpots = remember(allCandidateSnapshot, activeCategory) {
+        if (activeCategory == "All") allCandidateSnapshot
+        else allCandidateSnapshot.filter { it.category.label.equals(activeCategory, true) }
     }
 
     Column(
@@ -827,26 +874,7 @@ private fun StepChooseAndSearchSpotsCard(
         // Live Worldwide Venue Search Bar inside the trip builder!
         OutlinedTextField(
             value = placeSearchQuery,
-            onValueChange = { q ->
-                placeSearchQuery = q
-                scope.launch {
-                    if (q.length >= 2) {
-                        delay(260)
-                        if (placeSearchQuery == q) {
-                            isSearchingPlaces = true
-                            searchResults = WorldPlacesService.searchPlacesWorldwide(
-                                query = "$q ${destination.city}",
-                                biasLat = destination.lat,
-                                biasLng = destination.lng,
-                                limit = 6
-                            )
-                            isSearchingPlaces = false
-                        }
-                    } else {
-                        searchResults = emptyList()
-                    }
-                }
-            },
+            onValueChange = { placeSearchQuery = it },
             placeholder = { Text("Search any restaurant, café, street or sight in ${destination.city}...") },
             leadingIcon = { Icon(painter = painterResource(R.drawable.ic_search_glass), contentDescription = null, modifier = Modifier.size(17.dp)) },
             trailingIcon = {
@@ -997,6 +1025,8 @@ private fun StepAnythingElseCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .imePadding()
             .shadow(10.dp, RoundedCornerShape(28.dp), ambientColor = Color(0x14000000))
             .clip(RoundedCornerShape(28.dp))
             .background(RhymeColors.SurfaceWhite)

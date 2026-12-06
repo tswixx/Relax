@@ -98,7 +98,7 @@ fun CustomTabBar(
             TabBarItem(
                 selected = activeTab == AppMainTab.EXPLORE,
                 iconRes = if (activeTab == AppMainTab.EXPLORE) R.drawable.ic_tab_reels_selected else R.drawable.ic_tab_reels,
-                contentDesc = "Videos",
+                contentDesc = "Saved Vault",
                 unselectedTint = unselectedTint,
                 onClick = { onSelectTab(AppMainTab.EXPLORE) }
             )

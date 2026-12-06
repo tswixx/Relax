@@ -1,5 +1,6 @@
 package travel.rhyme.app.ui.theme
 
+import android.app.Activity
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
@@ -8,7 +9,9 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import travel.rhyme.app.model.RelaxThemePreset
 
 val RhymeShapes = Shapes(
@@ -22,12 +25,21 @@ val RhymeShapes = Shapes(
 @Composable
 fun RhymeTheme(
     preset: RelaxThemePreset = RhymeColors.activePreset,
+    forceDarkSystemBars: Boolean = false,
     content: @Composable () -> Unit
 ) {
+    val view = LocalView.current
     SideEffect {
         RhymeColors.applyPreset(preset)
+        val activity = view.context as? Activity
+        activity?.window?.let { window ->
+            val lightIcons = !(preset.isDark || forceDarkSystemBars)
+            WindowCompat.getInsetsController(window, view).apply {
+                isAppearanceLightStatusBars = lightIcons
+                isAppearanceLightNavigationBars = lightIcons
+            }
+        }
     }
-    RhymeColors.applyPreset(preset)
 
     val scheme = if (preset.isDark) {
         darkColorScheme(

@@ -50,7 +50,7 @@ enum class CountdownWidgetStyle(val label: String) {
 enum class SpotCategory(
     val label: String,
     val pluralLabel: String,
-    @DrawableRes val iconRes: Int
+    @param:DrawableRes val iconRes: Int
 ) {
     ATTRACTIONS("Attractions", "Attractions", R.drawable.ic_cat_attractions),
     CAFE("Cafe", "Cafes", R.drawable.ic_cat_cafe),
@@ -287,11 +287,12 @@ data class Trip(
             )
         }
 
-        val totalDays = (ChronoUnit.DAYS.between(start, end).toInt() + 1).coerceAtLeast(1)
+        val effectiveEnd = if (end.isBefore(start)) start else end
+        val totalDays = (ChronoUnit.DAYS.between(start, effectiveEnd).toInt() + 1).coerceAtLeast(1)
         return when {
             today.isBefore(start) -> {
                 val untilStart = ChronoUnit.DAYS.between(today, start)
-                val untilHome = ChronoUnit.DAYS.between(today, end)
+                val untilHome = ChronoUnit.DAYS.between(today, effectiveEnd)
                 TripCountdownStatus(
                     phase = TripPhase.UPCOMING,
                     daysUntilDeparture = untilStart,
@@ -300,21 +301,21 @@ data class Trip(
                     totalTripDays = totalDays,
                     progressFraction = (1f - (untilStart.toFloat() / 30f).coerceIn(0f, 1f)).coerceIn(0.06f, 0.95f),
                     startFormatted = start.format(fmt),
-                    endFormatted = end.format(fmt)
+                    endFormatted = effectiveEnd.format(fmt)
                 )
             }
-            !today.isAfter(end) -> {
+            !today.isAfter(effectiveEnd) -> {
                 val dayIndex = ChronoUnit.DAYS.between(start, today).toInt() + 1
-                val untilHome = ChronoUnit.DAYS.between(today, end)
+                val untilHome = ChronoUnit.DAYS.between(today, effectiveEnd)
                 TripCountdownStatus(
                     phase = TripPhase.ON_TRIP,
                     daysUntilDeparture = 0L,
                     daysUntilGoingHome = untilHome,
                     currentTripDay = dayIndex,
                     totalTripDays = totalDays,
-                    progressFraction = (dayIndex.toFloat() / totalDays.toFloat()).coerceIn(0.05f, 1f),
+                    progressFraction = (dayIndex.toFloat() / totalTripDaysOrOne(totalDays)).coerceIn(0.05f, 1f),
                     startFormatted = start.format(fmt),
-                    endFormatted = end.format(fmt)
+                    endFormatted = effectiveEnd.format(fmt)
                 )
             }
             else -> {
@@ -326,11 +327,13 @@ data class Trip(
                     totalTripDays = totalDays,
                     progressFraction = 1f,
                     startFormatted = start.format(fmt),
-                    endFormatted = end.format(fmt)
+                    endFormatted = effectiveEnd.format(fmt)
                 )
             }
         }
     }
+
+    private fun totalTripDaysOrOne(totalDays: Int): Float = totalDays.coerceAtLeast(1).toFloat()
 }
 
 @Serializable
@@ -459,12 +462,86 @@ data class UserProfile(
 }
 
 @Serializable
+enum class SavedInputKind(val label: String) {
+    VIDEO("Video"),
+    SOCIAL_POST("Post"),
+    WEB_LINK("Link"),
+    SCREENSHOT("Screenshot"),
+    NOTE("Note")
+}
+
+@Serializable
+data class SavedInputItem(
+    val id: String,
+    val kind: SavedInputKind,
+    val sourceType: SourceType,
+    val title: String,
+    val captionOrBody: String = "",
+    val originalUrl: String = "",
+    val videoStreamUrl: String = "",
+    val thumbnailOrImageUri: String = "",
+    val extraImageUris: List<String> = emptyList(),
+    val authorOrDomain: String = "",
+    val city: String = "",
+    val country: String = "",
+    val countryCode: String = "",
+    val tripId: String? = null,
+    val spotIds: List<String> = emptyList(),
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+object UnitFormatters {
+    fun formatMeters(meters: Int, useMetric: Boolean): String {
+        if (useMetric) {
+            return if (meters >= 1000) String.format(Locale.US, "%.1f km", meters / 1000.0) else "$meters m"
+        }
+        val miles = meters / 1609.344
+        return if (miles >= 0.2) {
+            String.format(Locale.US, "%.1f mi", miles)
+        } else {
+            val feet = (meters * 3.28084).toInt().coerceAtLeast(0)
+            "$feet ft"
+        }
+    }
+
+    fun formatDistanceKm(km: Double, useMetric: Boolean): String {
+        return if (useMetric) {
+            String.format(Locale.US, "%.1f km", km)
+        } else {
+            String.format(Locale.US, "%.1f mi", km * 0.621371)
+        }
+    }
+
+    fun formatTotalDistanceCompact(totalKm: Int, useMetric: Boolean): String {
+        return if (useMetric) {
+            if (totalKm >= 1000) String.format(Locale.US, "%.1fk km", totalKm / 1000.0).replace(".0k", "k")
+            else "$totalKm km"
+        } else {
+            val miles = (totalKm * 0.621371).toInt()
+            if (miles >= 1000) String.format(Locale.US, "%.1fk mi", miles / 1000.0).replace(".0k", "k")
+            else "$miles mi"
+        }
+    }
+
+    fun formatTemp(tempC: Double?, useCelsius: Boolean): String? {
+        if (tempC == null) return null
+        return if (useCelsius) {
+            "${Math.round(tempC)}°C"
+        } else {
+            val f = tempC * 9.0 / 5.0 + 32.0
+            "${Math.round(f)}°F"
+        }
+    }
+}
+
+@Serializable
 data class PersistedAppState(
     val spots: List<Spot> = emptyList(),
     val lists: List<SpotList> = emptyList(),
     val folders: List<SpotFolder> = emptyList(),
     val trips: List<Trip> = emptyList(),
     val reels: List<ExploreReel> = emptyList(),
+    val savedInputs: List<SavedInputItem> = emptyList(),
     val flights: List<TrackedFlight> = emptyList(),
     val importHistory: List<ImportHistoryEntry> = emptyList(),
     val profile: UserProfile = UserProfile()

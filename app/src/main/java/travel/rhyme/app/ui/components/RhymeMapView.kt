@@ -43,6 +43,7 @@ import travel.rhyme.app.data.SmartLocationParser
 import travel.rhyme.app.model.MapTileStyle
 import travel.rhyme.app.model.Spot
 import travel.rhyme.app.model.TripDay
+import travel.rhyme.app.model.UnitFormatters
 import travel.rhyme.app.ui.theme.RhymeColors
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -115,6 +116,7 @@ fun RhymeMapView(
     onMapStyleChange: ((MapTileStyle) -> Unit)? = null,
     onSpotClick: (Spot) -> Unit = {},
     onLongPressMapLocation: ((Double, Double) -> Unit)? = null,
+    useMetricUnits: Boolean = true,
     modifier: Modifier = Modifier,
     showRecenterButton: Boolean = true
 ) {
@@ -230,7 +232,9 @@ fun RhymeMapView(
                             val bounds = LatLngBounds.Builder()
                                 .includes(focusPoints)
                                 .build()
-                            val padPx = (58 * density).toInt()
+                            val minDim = minOf(mapView.width, mapView.height)
+                            val maxSafePad = if (minDim > 0) (minDim * 0.22f).toInt().coerceAtLeast(16) else (48 * density).toInt()
+                            val padPx = minOf((56 * density).toInt(), maxSafePad)
                             val update = CameraUpdateFactory.newLatLngBounds(bounds, padPx)
                             if (animate) map.easeCamera(update, 700) else map.moveCamera(update)
                         }
@@ -311,7 +315,8 @@ fun RhymeMapView(
                     spots = spots,
                     dayRoutes = dayRoutes,
                     highlightedDayNumber = highlightedDayNumber,
-                    darkCardStyle = isDarkMap
+                    darkCardStyle = isDarkMap,
+                    useMetricUnits = useMetricUnits
                 )
             },
             modifier = Modifier.fillMaxSize()
@@ -457,6 +462,7 @@ private class RelaxVectorMapOverlayView(
     private var dayRoutes: List<MapDayRoute> = emptyList()
     private var highlightedDayNumber: Int? = null
     private var darkCardStyle: Boolean = false
+    private var useMetricUnits: Boolean = true
 
     private val hitRegions = mutableListOf<HitRegion>()
 
@@ -490,12 +496,14 @@ private class RelaxVectorMapOverlayView(
         spots: List<Spot>,
         dayRoutes: List<MapDayRoute>,
         highlightedDayNumber: Int?,
-        darkCardStyle: Boolean
+        darkCardStyle: Boolean,
+        useMetricUnits: Boolean
     ) {
         this.spots = spots
         this.dayRoutes = dayRoutes
         this.highlightedDayNumber = highlightedDayNumber
         this.darkCardStyle = darkCardStyle
+        this.useMetricUnits = useMetricUnits
         invalidate()
     }
 
@@ -550,12 +558,7 @@ private class RelaxVectorMapOverlayView(
                             val b = route.orderedSpots[i + 1]
                             totalMeters += SmartLocationParser.haversineMeters(a.lat, a.lng, b.lat, b.lng)
                         }
-                        val kmText = String.format(
-                            java.util.Locale.US,
-                            "Day %d · %.1f km",
-                            route.dayNumber,
-                            totalMeters / 1000.0
-                        )
+                        val kmText = "Day ${route.dayNumber} · ${UnitFormatters.formatMeters(totalMeters, useMetricUnits)}"
                         val midIdx = screenPts.size / 2
                         val mx = (screenPts[midIdx - 1].x + screenPts[midIdx].x) / 2f
                         val my = (screenPts[midIdx - 1].y + screenPts[midIdx].y) / 2f - 14f * density

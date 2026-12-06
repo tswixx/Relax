@@ -50,25 +50,26 @@ object WorldPlacesService {
         val results = LinkedHashMap<String, DestinationOption>()
 
         if (q.isBlank()) {
-            // Return diverse world cities from bundled dataset when search box is empty
-            val featuredCodes = listOf("Tokyo", "Rome", "Paris", "New York", "Kyoto", "Barcelona", "London", "Lisbon", "Reykjavik", "Seoul", "Sydney", "Cape Town", "Marrakech", "Queenstown", "Cusco")
-            for (cityName in featuredCodes) {
-                val match = geoData.worldCities.firstOrNull { it.city.equals(cityName, true) }
-                if (match != null) {
-                    val countryName = GeoAssetsLoader.countryNameForIso2(match.countryCode)
-                    val cover = geoData.countryPhotos[match.countryCode]?.url.orEmpty()
-                    results["${match.city.lowercase()}_${match.countryCode}"] = DestinationOption(
-                        city = match.city,
-                        subtitle = countryName,
-                        country = countryName,
-                        countryCode = match.countryCode,
-                        lat = match.lat,
-                        lng = match.lng,
-                        coverUrl = cover
-                    )
-                }
+            val curatedFeatured = listOf(
+                DestinationOption("Tokyo", "Japan", "Japan", "JP", 35.6762, 139.6503),
+                DestinationOption("Kyoto", "Japan", "Japan", "JP", 35.0116, 135.7681),
+                DestinationOption("Rome", "Italy", "Italy", "IT", 41.9028, 12.4964),
+                DestinationOption("Paris", "France", "France", "FR", 48.8566, 2.3522),
+                DestinationOption("New York", "United States", "United States", "US", 40.7128, -74.0060),
+                DestinationOption("Barcelona", "Spain", "Spain", "ES", 41.3874, 2.1686),
+                DestinationOption("London", "United Kingdom", "United Kingdom", "GB", 51.5072, -0.1276),
+                DestinationOption("Lisbon", "Portugal", "Portugal", "PT", 38.7223, -9.1393),
+                DestinationOption("Reykjavik", "Iceland", "Iceland", "IS", 64.1466, -21.9426),
+                DestinationOption("Seoul", "South Korea", "South Korea", "KR", 37.5665, 126.9780),
+                DestinationOption("Sydney", "Australia", "Australia", "AU", -33.8688, 151.2093),
+                DestinationOption("Cape Town", "South Africa", "South Africa", "ZA", -33.9249, 18.4241),
+                DestinationOption("Marrakech", "Morocco", "Morocco", "MA", 31.6295, -7.9811),
+                DestinationOption("Queenstown", "New Zealand", "New Zealand", "NZ", -45.0312, 168.6626),
+                DestinationOption("Cusco", "Peru", "Peru", "PE", -13.5320, -71.9675)
+            )
+            return@withContext curatedFeatured.map { dest ->
+                dest.copy(coverUrl = geoData.countryPhotos[dest.countryCode]?.url.orEmpty())
             }
-            return@withContext results.values.toList()
         }
 
         // 1. Offline search across all 3,040 bundled cities & countries
@@ -482,7 +483,7 @@ object WorldPlacesService {
         "AU", "NZ" -> Triple("Local Dollar ($) · Tap-to-pay ubiquitous", "Type I · 230V", "Tipping optional (round up)")
         else -> Triple(
             runCatching {
-                val cur = java.util.Currency.getInstance(Locale("", cc))
+                val cur = java.util.Currency.getInstance(Locale.Builder().setRegion(cc).build())
                 "${cur.currencyCode} (${cur.symbol})"
             }.getOrDefault("Local currency + contactless card"),
             "Universal adapter recommended · 220–240V",

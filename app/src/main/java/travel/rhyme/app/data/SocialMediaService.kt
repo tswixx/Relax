@@ -13,9 +13,11 @@ import kotlinx.serialization.json.*
 import okhttp3.Request
 import travel.rhyme.app.model.ExploreReel
 import travel.rhyme.app.model.SourceType
+import java.io.File
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.UUID
 
 data class ExtractedSocialPost(
     val resolvedUrl: String,
@@ -240,6 +242,11 @@ object SocialMediaService {
 
         // 3. Follow redirects + scrape OpenGraph / HTML <title> / Google Maps coordinates
         runCatching {
+            val pathLower = cleanUrl.substringBefore("?").lowercase(Locale.US)
+            if (pathLower.endsWith(".mp4") || pathLower.endsWith(".m3u8") || pathLower.endsWith(".webm") || pathLower.endsWith(".mov")) {
+                videoStream = cleanUrl
+                return@runCatching
+            }
             val req = Request.Builder()
                 .url(cleanUrl)
                 .header("User-Agent", UA)
@@ -247,6 +254,16 @@ object SocialMediaService {
                 .build()
             WorldPlacesService.httpClient.newCall(req).execute().use { resp ->
                 finalUrl = resp.request.url.toString()
+                val contentType = resp.header("Content-Type")?.lowercase(Locale.US).orEmpty()
+                val resolvedPathLower = finalUrl.substringBefore("?").lowercase(Locale.US)
+                if (contentType.startsWith("video/") ||
+                    resolvedPathLower.endsWith(".mp4") ||
+                    resolvedPathLower.endsWith(".m3u8") ||
+                    resolvedPathLower.endsWith(".webm")
+                ) {
+                    videoStream = finalUrl
+                    return@use
+                }
 
                 // Parse Google Maps URL coordinates & place name if present!
                 val coordMatch = Regex("@(-?\\d+\\.\\d+),(-?\\d+\\.\\d+)").find(finalUrl)
@@ -260,7 +277,11 @@ object SocialMediaService {
                     title = URLDecoder.decode(placePathMatch.groupValues[1].replace("+", " "), "UTF-8")
                 }
 
-                val html = resp.body?.string()?.take(120_000).orEmpty()
+                val html = resp.body?.source()?.let { src ->
+                    src.request(120_000L)
+                    val len = minOf(src.buffer.size, 120_000L)
+                    src.buffer.clone().readString(len, Charsets.UTF_8)
+                }.orEmpty()
                 if (title.isBlank()) {
                     title = extractMetaTag(html, "og:title")
                         ?: extractHtmlTitle(html)
@@ -311,23 +332,67 @@ object SocialMediaService {
     ): String = withContext(Dispatchers.IO) {
         if (uris.isEmpty()) return@withContext ""
         val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-        val lines = mutableListOf<String>()
-        for (uri in uris) {
-            runCatching {
-                val image = InputImage.fromFilePath(context, uri)
-                val visionText = recognizer.process(image).await()
-                for (block in visionText.textBlocks) {
-                    for (line in block.lines) {
-                        val txt = line.text.trim()
-                        // Filter out pure status-bar clock/battery noise
-                        if (txt.length >= 3 && !txt.matches(Regex("^[\\d:%\\s+-]+$"))) {
-                            lines.add(txt)
+        try {
+            val lines = mutableListOf<String>()
+            for (uri in uris) {
+                runCatching {
+                    val image = InputImage.fromFilePath(context, uri)
+                    val visionText = recognizer.process(image).await()
+                    for (block in visionText.textBlocks) {
+                        for (line in block.lines) {
+                            val txt = line.text.trim()
+                            if (txt.length >= 3 && !txt.matches(Regex("^[\\d:%\\s+-]+$"))) {
+                                lines.add(txt)
+                            }
                         }
                     }
                 }
             }
+            lines.distinct().joinToString("\n")
+        } finally {
+            runCatching { recognizer.close() }
         }
-        lines.distinct().joinToString("\n")
+    }
+
+    /**
+     * Copies transient picker/share `content://` images or videos into `filesDir/saved_media/`
+     * so everything the user inputs into Relax stays viewable permanently across restarts.
+     */
+    suspend fun persistMediaUrisToLocalVault(
+        context: Context,
+        uris: List<Uri>,
+        defaultExt: String = "jpg"
+    ): List<String> = withContext(Dispatchers.IO) {
+        if (uris.isEmpty()) return@withContext emptyList()
+        val vaultDir = File(context.filesDir, "saved_media").apply { mkdirs() }
+        uris.mapNotNull { uri ->
+            val scheme = uri.scheme?.lowercase(Locale.US)
+            if (scheme == "http" || scheme == "https" || scheme == "file") {
+                uri.toString()
+            } else {
+                runCatching {
+                    val mime = context.contentResolver.getType(uri).orEmpty()
+                    val ext = when {
+                        mime.contains("png") -> "png"
+                        mime.contains("webp") -> "webp"
+                        mime.contains("mp4") -> "mp4"
+                        mime.contains("video") -> "mp4"
+                        else -> defaultExt
+                    }
+                    val destFile = File(vaultDir, "vault_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.$ext")
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        destFile.outputStream().use { output ->
+                            input.copyTo(output)
+                        }
+                    }
+                    if (destFile.exists() && destFile.length() > 0L) {
+                        Uri.fromFile(destFile).toString()
+                    } else {
+                        uri.toString()
+                    }
+                }.getOrDefault(uri.toString())
+            }
+        }
     }
 
     private fun extractFirstUrl(text: String): String? {
@@ -418,8 +483,13 @@ object SocialMediaService {
             Triple("mexico", "Mexico", "MX")
         )
         for ((kw, country, cc) in knownHints) {
-            if (text.contains(kw)) {
-                val displayCity = kw.replaceFirstChar { it.uppercase() }.let {
+            val matched = if (kw == "nice") {
+                Regex("(?:#nice\\b|\\bnice,\\s*france\\b|\\bin\\s+nice\\b)", RegexOption.IGNORE_CASE).containsMatchIn("$caption $fallbackTag")
+            } else {
+                Regex("(?:\\b|#)${Regex.escape(kw)}\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
+            }
+            if (matched) {
+                val displayCity = kw.split(" ").joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }.let {
                     if (it.equals(country, true)) country else it
                 }
                 return Triple(displayCity, country, cc)

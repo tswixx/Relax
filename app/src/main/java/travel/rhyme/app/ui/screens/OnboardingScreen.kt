@@ -1,5 +1,6 @@
 package travel.rhyme.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
@@ -36,6 +37,10 @@ fun OnboardingScreen(
 ) {
     var step by remember { mutableIntStateOf(0) }
     val selectedVibes = remember { mutableStateListOf("Popular", "Foodie", "Hidden Gems") }
+
+    BackHandler(enabled = step > 0) {
+        step--
+    }
 
     val infinite = rememberInfiniteTransition(label = "onbFloat")
     val bob by infinite.animateFloat(
@@ -145,11 +150,7 @@ fun OnboardingScreen(
                 onClick = {
                     if (step < 3) step++ else onFinishOnboarding(selectedVibes.toList())
                 },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .bouncyClickable(onClick = {
-                        if (step < 3) step++ else onFinishOnboarding(selectedVibes.toList())
-                    })
+                modifier = Modifier.fillMaxWidth()
             )
         }
     }
@@ -158,7 +159,9 @@ fun OnboardingScreen(
 @Composable
 private fun OnboardingHeroStep(bobOffset: Float) {
     Column(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
@@ -273,7 +276,9 @@ private fun OnboardingWorkflowShowcaseStep() {
     )
 
     Column(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
@@ -309,7 +314,7 @@ private fun OnboardingWorkflowShowcaseStep() {
                         Icon(
                             painter = painterResource(iconRes),
                             contentDescription = null,
-                            tint = Color.Unspecified,
+                            tint = if (iconRes == R.drawable.ic_passport_globe) Color.Unspecified else RhymeColors.RhymeBlue,
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -327,7 +332,7 @@ private fun OnboardingWorkflowShowcaseStep() {
 private data class VibeOption(
     val key: String,
     val title: String,
-    @DrawableRes val iconRes: Int
+    @param:DrawableRes val iconRes: Int
 )
 
 @Composable
@@ -395,10 +400,14 @@ private fun OnboardingVibeQuizStep(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
+                            val vibeTint = when (opt.iconRes) {
+                                R.drawable.ic_vibe_gem, R.drawable.ic_vibe_museum -> RhymeColors.RhymeBlue
+                                else -> Color.Unspecified
+                            }
                             Icon(
                                 painter = painterResource(opt.iconRes),
                                 contentDescription = null,
-                                tint = Color.Unspecified,
+                                tint = vibeTint,
                                 modifier = Modifier.size(22.dp)
                             )
                             Column {
@@ -425,7 +434,9 @@ private fun OnboardingVibeQuizStep(
 @Composable
 private fun OnboardingPassportKeepsakeStep() {
     Column(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {

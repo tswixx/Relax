@@ -88,6 +88,7 @@ fun SimpleLoginScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -260,9 +261,11 @@ fun SimpleLoginScreen(
                     enabled = displayName.isNotBlank(),
                     backgroundColor = RhymeColors.RhymeBlue,
                     onClick = {
-                        val normalizedHandle = handle.trim().let {
-                            if (it.isBlank()) "@${displayName.trim().lowercase().replace(Regex("[^a-z0-9]"), "")}"
-                            else if (it.startsWith("@")) it else "@$it"
+                        val normalizedHandle = handle.trim().let { raw ->
+                            if (raw.isBlank()) {
+                                val slug = displayName.trim().lowercase(java.util.Locale.US).replace(Regex("[^a-z0-9]"), "")
+                                if (slug.isBlank()) "@traveller" else "@$slug"
+                            } else if (raw.startsWith("@")) raw else "@$raw"
                         }
                         onLogin(displayName.trim(), normalizedHandle, homeCity.trim())
                     },

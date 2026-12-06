@@ -50,6 +50,8 @@ fun TripDetailScreen(
     trip: Trip,
     allSpots: List<Spot>,
     mapStyle: MapTileStyle,
+    useMetricUnits: Boolean = true,
+    useCelsius: Boolean = true,
     onMapStyleChange: (MapTileStyle) -> Unit,
     onBack: () -> Unit,
     onSpotClick: (Spot) -> Unit,
@@ -64,7 +66,6 @@ fun TripDetailScreen(
     onMoveStopsToDay: (Int, Int, Set<String>) -> Unit,
     onDeleteStopsFromDay: (Int, Set<String>) -> Unit,
     onUndoEdit: () -> Unit,
-    onAddLodging: (TripLodging) -> Unit,
     onGenerateShareCode: () -> String,
     onRunAiAssistant: suspend (String) -> AssistantMessage,
     onShowToast: (String) -> Unit
@@ -87,6 +88,14 @@ fun TripDetailScreen(
     var showMoveDayPicker by remember { mutableStateOf(false) }
 
     var destinationIntel by remember(trip.id) { mutableStateOf<DestinationIntel?>(null) }
+
+    LaunchedEffect(trip.days.size) {
+        if (selectedTab >= 1 && trip.days.none { it.dayNumber == selectedTab }) {
+            selectedTab = trip.days.lastOrNull()?.dayNumber ?: -1
+            isReorderMode = false
+            selectedReorderSpotIds.clear()
+        }
+    }
 
     LaunchedEffect(trip.id, trip.centerLat, trip.centerLng) {
         val lat = if (trip.centerLat != 0.0) trip.centerLat else allSpots.firstOrNull { it.city.equals(trip.destination, true) }?.lat ?: 0.0
@@ -119,6 +128,7 @@ fun TripDetailScreen(
             mapStyle = mapStyle,
             onMapStyleChange = onMapStyleChange,
             onSpotClick = onSpotClick,
+            useMetricUnits = useMetricUnits,
             showRecenterButton = true,
             modifier = Modifier
                 .fillMaxWidth()
@@ -320,6 +330,8 @@ fun TripDetailScreen(
                         trip = trip,
                         intel = destinationIntel,
                         spotMap = spotMap,
+                        useMetricUnits = useMetricUnits,
+                        useCelsius = useCelsius,
                         onSelectDay = { selectedTab = it },
                         onEditDatesClick = { showEditDatesSheet = true },
                         onAddSpotsClick = { showAddSpotsSheet = true }
@@ -349,6 +361,7 @@ fun TripDetailScreen(
                                 trip = trip,
                                 day = activeDay,
                                 spotMap = spotMap,
+                                useMetricUnits = useMetricUnits,
                                 isReorderMode = isReorderMode,
                                 selectedReorderIds = selectedReorderSpotIds,
                                 onToggleReorderBanner = {
@@ -389,14 +402,17 @@ fun TripDetailScreen(
                             .padding(horizontal = 18.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        OutlinedButton(
-                            onClick = { if (selectedReorderSpotIds.isNotEmpty()) showMoveDayPicker = true },
-                            shape = RoundedCornerShape(22.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.AutoMirrored.Rounded.DriveFileMove, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Move")
+                        if (trip.days.size > 1) {
+                            OutlinedButton(
+                                onClick = { if (selectedReorderSpotIds.isNotEmpty()) showMoveDayPicker = true },
+                                enabled = selectedReorderSpotIds.isNotEmpty(),
+                                shape = RoundedCornerShape(22.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.DriveFileMove, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Move")
+                            }
                         }
                         Button(
                             onClick = {
@@ -538,7 +554,11 @@ fun TripDetailScreen(
                                 "Import my \"${trip.title}\" (${trip.destination}) on Relax!\n\nLink: relax://join?code=$fullShareCode\n\nOr paste code directly:\n$fullShareCode"
                             )
                         }
-                        context.startActivity(Intent.createChooser(send, "Share Relax Trip"))
+                        runCatching {
+                            context.startActivity(Intent.createChooser(send, "Share Relax Trip"))
+                        }.onFailure {
+                            onShowToast("Could not open share sheet")
+                        }
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -690,42 +710,50 @@ fun TripDetailScreen(
 
     // Worldwide Search & Add Spot to Active Day Sheet
     if (showAddSpotsSheet) {
-        val targetDay = if (selectedTab >= 1) selectedTab else 1
+        val targetDay: Int? = when {
+            selectedTab >= 1 -> selectedTab
+            selectedTab == 0 -> null
+            else -> trip.days.firstOrNull()?.dayNumber ?: 1
+        }
         var liveSearch by remember { mutableStateOf("") }
         var liveHits by remember { mutableStateOf<List<Spot>>(emptyList()) }
         var searching by remember { mutableStateOf(false) }
+
+        LaunchedEffect(liveSearch) {
+            val q = liveSearch.trim()
+            if (q.length < 2) {
+                liveHits = emptyList()
+                searching = false
+                return@LaunchedEffect
+            }
+            searching = true
+            delay(250)
+            liveHits = WorldPlacesService.searchPlacesWorldwide(
+                query = "$q ${trip.destination}",
+                biasLat = trip.centerLat.takeIf { it != 0.0 },
+                biasLng = trip.centerLng.takeIf { it != 0.0 },
+                limit = 10
+            )
+            searching = false
+        }
 
         ModalBottomSheet(onDismissRequest = { showAddSpotsSheet = false }, containerColor = RhymeColors.SurfaceWhite) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
+                    .imePadding()
                     .padding(horizontal = 20.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("Add Places to Day $targetDay", style = MaterialTheme.typography.headlineSmall, color = RhymeColors.InkPrimary)
+                Text(
+                    text = if (targetDay != null) "Add Places to Day $targetDay" else "Add Unplanned Places",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = RhymeColors.InkPrimary
+                )
                 OutlinedTextField(
                     value = liveSearch,
-                    onValueChange = { q ->
-                        liveSearch = q
-                        scope.launch {
-                            if (q.length >= 2) {
-                                delay(250)
-                                if (liveSearch == q) {
-                                    searching = true
-                                    liveHits = WorldPlacesService.searchPlacesWorldwide(
-                                        query = "$q ${trip.destination}",
-                                        biasLat = trip.centerLat.takeIf { it != 0.0 },
-                                        biasLng = trip.centerLng.takeIf { it != 0.0 },
-                                        limit = 10
-                                    )
-                                    searching = false
-                                }
-                            } else {
-                                liveHits = emptyList()
-                            }
-                        }
-                    },
+                    onValueChange = { liveSearch = it },
                     placeholder = { Text("Search any place in ${trip.destination} or worldwide...") },
                     trailingIcon = {
                         if (searching) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -815,7 +843,7 @@ fun TripDetailScreen(
     // 3D Scrolling Time Wheel Picker for Day Start Time
     showDayStartWheelForDay?.let { dayNum ->
         val dayObj = trip.days.find { it.dayNumber == dayNum }
-        val hours = remember { (6..15).toList() }
+        val hours = remember { (6..18).toList() }
         val mins = remember { listOf(0, 15, 30, 45) }
         var chosenHour by remember(dayNum) { mutableIntStateOf(dayObj?.startHour ?: 9) }
         var chosenMin by remember(dayNum) { mutableIntStateOf(dayObj?.startMinute ?: 0) }
@@ -868,8 +896,8 @@ fun TripDetailScreen(
 
     // 3D Scrolling Duration Wheel Picker for Stop
     editingDurationStop?.let { (dayNum, spotId, initialMins) ->
-        val options = remember { listOf(30, 45, 60, 75, 90, 120, 150, 180, 240) }
-        var selectedMins by remember { mutableIntStateOf(initialMins) }
+        val options = remember { listOf(15, 30, 45, 60, 75, 90, 120, 150, 180, 240, 300) }
+        var selectedMins by remember(dayNum, spotId, initialMins) { mutableIntStateOf(initialMins) }
         ModalBottomSheet(onDismissRequest = { editingDurationStop = null }, containerColor = RhymeColors.SurfaceWhite) {
             Column(
                 modifier = Modifier
@@ -957,6 +985,8 @@ private fun TripOverviewTabContent(
     trip: Trip,
     intel: DestinationIntel?,
     spotMap: Map<String, Spot>,
+    useMetricUnits: Boolean,
+    useCelsius: Boolean,
     onSelectDay: (Int) -> Unit,
     onEditDatesClick: () -> Unit,
     onAddSpotsClick: () -> Unit
@@ -990,7 +1020,8 @@ private fun TripOverviewTabContent(
                                 color = RhymeColors.InkPrimary
                             )
                         }
-                        val weatherBadge = intel.temperatureC?.let { "${it.toInt()}°C · ${intel.weatherSummary}" } ?: intel.weatherSummary
+                        val tempTxt = UnitFormatters.formatTemp(intel.temperatureC, useCelsius)
+                        val weatherBadge = tempTxt?.let { "$it · ${intel.weatherSummary}" } ?: intel.weatherSummary
                         Text(weatherBadge, style = MaterialTheme.typography.labelMedium, color = RhymeColors.RhymeBlue)
                     }
                     Text(
@@ -1026,7 +1057,7 @@ private fun TripOverviewTabContent(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (trip.lodgings.isNotEmpty()) trip.lodgings.first().name else "Edit Dates & Countdown",
+                        text = if (trip.lodgings.isNotEmpty()) "${trip.lodgings.first().name} · Edit Dates" else "Edit Dates & Countdown",
                         style = MaterialTheme.typography.titleSmall,
                         color = RhymeColors.InkPrimary
                     )
@@ -1102,8 +1133,9 @@ private fun TripOverviewTabContent(
                     }
                 }
 
+                val totalMeters = day.stops.sumOf { it.travelMetersToNext }
                 Text(
-                    text = String.format(java.util.Locale.US, "%.1f km route · %d stops", distKm, daySpots.size),
+                    text = "${UnitFormatters.formatMeters(totalMeters, useMetricUnits)} route · ${daySpots.size} stops",
                     style = MaterialTheme.typography.bodySmall,
                     color = RhymeColors.InkSecondary
                 )
@@ -1250,8 +1282,11 @@ private fun TripUnplannedTabContent(
                         Text(spot.name, style = MaterialTheme.typography.titleSmall, color = RhymeColors.InkPrimary)
                         CategoryBadgePill(spot.category)
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        trip.days.take(4).forEach { d ->
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        trip.days.forEach { d ->
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(10.dp))
@@ -1274,6 +1309,7 @@ private fun TripDayTimelineContent(
     trip: Trip,
     day: TripDay,
     spotMap: Map<String, Spot>,
+    useMetricUnits: Boolean,
     isReorderMode: Boolean,
     selectedReorderIds: List<String>,
     onToggleReorderBanner: () -> Unit,
@@ -1285,7 +1321,8 @@ private fun TripDayTimelineContent(
     onAddMoreSpots: () -> Unit
 ) {
     val context = LocalContext.current
-    val distKm = day.stops.sumOf { it.travelMetersToNext } / 1000.0
+    val totalDayMeters = day.stops.sumOf { it.travelMetersToNext }
+    val validStopsCount = day.stops.count { spotMap.containsKey(it.spotId) }
 
     LazyColumn(
         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 96.dp),
@@ -1299,7 +1336,7 @@ private fun TripDayTimelineContent(
             ) {
                 Text(day.areaTitle, style = MaterialTheme.typography.titleMedium, color = RhymeColors.InkSecondary, modifier = Modifier.weight(1f))
                 Text(
-                    String.format(java.util.Locale.US, "%.1f km · %d stops", distKm, day.stops.size),
+                    "${UnitFormatters.formatMeters(totalDayMeters, useMetricUnits)} · $validStopsCount stops",
                     style = MaterialTheme.typography.bodySmall,
                     color = RhymeColors.InkSecondary
                 )
@@ -1355,7 +1392,7 @@ private fun TripDayTimelineContent(
             }
         }
 
-        itemsIndexed(day.stops, key = { _, st -> st.spotId }) { index, stop ->
+        itemsIndexed(day.stops, key = { index, st -> "${index}_${st.spotId}" }) { index, stop ->
             val spot = spotMap[stop.spotId] ?: return@itemsIndexed
             val isSelectedReorder = spot.id in selectedReorderIds
 
@@ -1466,9 +1503,7 @@ private fun TripDayTimelineContent(
                                 TransportMode.DRIVING -> R.drawable.ic_drive
                             }
                             Icon(painter = painterResource(iconRes), contentDescription = null, tint = Color.Unspecified, modifier = Modifier.size(14.dp))
-                            val distDisplay = if (stop.travelMetersToNext >= 1000) {
-                                String.format(java.util.Locale.US, "%.1f km", stop.travelMetersToNext / 1000.0)
-                            } else "${stop.travelMetersToNext} m"
+                            val distDisplay = UnitFormatters.formatMeters(stop.travelMetersToNext, useMetricUnits)
                             Text("${stop.travelMinutesToNext}m · $distDisplay", style = MaterialTheme.typography.labelMedium, color = RhymeColors.InkSecondary)
                         }
 
@@ -1479,7 +1514,12 @@ private fun TripDayTimelineContent(
                                     .clip(CircleShape)
                                     .background(RhymeColors.RhymeBlue)
                                     .bouncyClickable {
-                                        val uri = Uri.parse("https://www.google.com/maps/dir/?api=1&origin=${spot.lat},${spot.lng}&destination=${nextSpot.lat},${nextSpot.lng}&travelmode=walking")
+                                        val modeParam = when (stop.transportToNext) {
+                                            TransportMode.WALKING -> "walking"
+                                            TransportMode.TRANSIT -> "transit"
+                                            TransportMode.DRIVING -> "driving"
+                                        }
+                                        val uri = Uri.parse("https://www.google.com/maps/dir/?api=1&origin=${spot.lat},${spot.lng}&destination=${nextSpot.lat},${nextSpot.lng}&travelmode=$modeParam")
                                         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
                                     },
                                 contentAlignment = Alignment.Center

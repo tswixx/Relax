@@ -17,6 +17,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import travel.rhyme.app.R
@@ -51,14 +52,19 @@ fun SpotDetailSheet(
     var showListSheet by remember { mutableStateOf(false) }
     var showTripSheet by remember { mutableStateOf(false) }
 
-    val durationOptions = remember { listOf(30, 45, 60, 75, 90, 120, 150, 180, 240, 300) }
+    val durationOptions = remember { listOf(15, 30, 45, 60, 75, 90, 120, 150, 180, 240, 300) }
     val hasEdits = editableName != spot.name ||
         selectedCategory != spot.category ||
         durationMins != spot.defaultDurationMinutes ||
         noteText != spot.personalNote
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (hasEdits) {
+                onSaveDetails(editableName, selectedCategory, durationMins, noteText)
+            }
+            onDismiss()
+        },
         containerColor = RhymeColors.SurfaceWhite,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
@@ -67,6 +73,7 @@ fun SpotDetailSheet(
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 20.dp, vertical = 8.dp)
         ) {
             // Hero Image
@@ -231,7 +238,7 @@ fun SpotDetailSheet(
             // Action Buttons Bar: Directions · Add to List · Add to Trip
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
                     onClick = {
@@ -240,31 +247,34 @@ fun SpotDetailSheet(
                     },
                     shape = RoundedCornerShape(18.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = RhymeColors.RhymeBlue),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 11.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Rounded.Directions, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Directions", style = MaterialTheme.typography.labelLarge)
+                    Icon(Icons.Rounded.Directions, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("Directions", style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
 
                 OutlinedButton(
                     onClick = { showListSheet = true },
                     shape = RoundedCornerShape(18.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 11.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(painter = painterResource(R.drawable.ic_tab_spot), contentDescription = null, tint = RhymeColors.InkPrimary, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("To List", style = MaterialTheme.typography.labelLarge, color = RhymeColors.InkPrimary)
+                    Icon(painter = painterResource(R.drawable.ic_tab_spot), contentDescription = null, tint = RhymeColors.InkPrimary, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("To List", style = MaterialTheme.typography.labelLarge, color = RhymeColors.InkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
 
                 OutlinedButton(
                     onClick = { showTripSheet = true },
                     shape = RoundedCornerShape(18.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 11.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(painter = painterResource(R.drawable.ic_tab_trip), contentDescription = null, tint = RhymeColors.InkPrimary, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("To Trip", style = MaterialTheme.typography.labelLarge, color = RhymeColors.InkPrimary)
+                    Icon(painter = painterResource(R.drawable.ic_tab_trip), contentDescription = null, tint = RhymeColors.InkPrimary, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("To Trip", style = MaterialTheme.typography.labelLarge, color = RhymeColors.InkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
 
@@ -372,9 +382,15 @@ fun SpotDetailSheet(
 
     if (showListSheet) {
         RelaxSelectionSheet(
-            title = if (lists.isEmpty()) "Create a list in Spots tab first" else "Save to List",
+            title = if (lists.isEmpty()) "Create a list in Spots tab first" else "Save or Toggle List",
             options = lists.map { l ->
-                SheetOptionItem(l.id, l.name, l.subtitle, R.drawable.ic_tab_spot)
+                val inList = l.id in spot.listIds
+                SheetOptionItem(
+                    l.id,
+                    if (inList) "✓ ${l.name}" else l.name,
+                    if (inList) "Tap to remove from this list" else l.subtitle,
+                    R.drawable.ic_tab_spot
+                )
             },
             selectedValue = spot.listIds.firstOrNull(),
             onSelect = { onAssignToList(it) },

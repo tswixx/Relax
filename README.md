@@ -18,8 +18,8 @@
   - Reads real **TikTok / YouTube oEmbed**, OpenGraph metadata, **Google Maps `@lat,lng` URLs**, structured notes, and **on-device ML Kit OCR** on screenshots to geocode the exact venues & city in your content.
 - **Smarter Relax AI Trip Assistant (`RelaxAiEngine.kt`, `TripDetailScreen.kt`)**:
   - Live 5-day destination weather & local essentials (currency, plugs, tipping) via **Open-Meteo**, real venue discovery in any city, smart packing checklist items, morning start-time shifting, and **2-opt TSP** route uncrossing.
-- **Live Social Media Travel Videos (`ExploreScreen.kt`)**:
-  - Streams real creator `.mp4` / HLS travel videos from public social feeds via **Media3 ExoPlayer** with tap-to-pause, mute toggle, hold-for-2x speed, destination/topic sheets, custom video URL import, and live caption-to-map place matching.
+- **Personal Trip Vault (`ExploreScreen.kt`)**:
+  - View every video, social post, link, Google Maps pin, screenshot, and note you have inputted for your trips in one calm, searchable library—filterable by trip or media type, with inline **Media3 ExoPlayer** video playback and zero public feed noise.
 - **Custom Trip & Going-Home Countdown Widgets (`RelaxCountdownWidgetReceiver.kt`, `TripCountdownWidgets.kt`)**:
   - Counts down **days until your trip** AND **days until going home** both in-app (Dual Horizon, Boarding Pass, and Minimal Ring Dial styles) and via an installable **Android Home Screen Widget**.
 - **60fps GPU Vector HD World Map & Pinch-to-Zoom 3D Globe (`RhymeMapView.kt`, `InteractiveGlobeCanvas.kt`)**:

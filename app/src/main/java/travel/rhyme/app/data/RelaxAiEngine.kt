@@ -16,7 +16,8 @@ object RelaxAiEngine {
         trip: Trip,
         allSpots: List<Spot>,
         userMemories: List<String>,
-        prompt: String
+        prompt: String,
+        useCelsius: Boolean = true
     ): AiTripMutationResult {
         val spotMap = allSpots.associateBy { it.id }.toMutableMap()
         val lower = prompt.trim().lowercase(Locale.US)
@@ -28,13 +29,15 @@ object RelaxAiEngine {
         val refLng = if (trip.centerLng != 0.0) trip.centerLng else existingTripSpots.firstOrNull()?.lng ?: 0.0
 
         // Parse explicit Day target if mentioned (e.g. "Day 2")
-        val targetDayNum = Regex("day\\s*(\\d+)").find(lower)?.groupValues?.getOrNull(1)?.toIntOrNull()
-            ?.coerceIn(1, trip.days.size.coerceAtLeast(1)) ?: 1
+        val explicitDayMatch = Regex("\\bday\\s*(\\d+)\\b").find(lower)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val targetDayNum = explicitDayMatch?.coerceIn(1, trip.days.size.coerceAtLeast(1)) ?: 1
 
         // 1. Weather, Packing, Currency, Plugs & Local Tips Intelligence
-        if (listOf("weather", "forecast", "rain", "temperature", "pack", "packing", "plug", "voltage", "currency", "money", "tip", "tipping").any { lower.contains(it) }) {
+        val intelRegex = Regex("\\b(weather|forecast|rain|temperature|pack|packing|plug|plugs|voltage|currency|money|tip|tips|tipping)\\b")
+        if (intelRegex.containsMatchIn(lower)) {
             val intel = WorldPlacesService.fetchWeatherAndLocalIntel(refLat, refLng, trip.countryCode)
-            val tempPart = intel.temperatureC?.let { "${it.toInt()}°C (${intel.weatherSummary}, ${intel.highLowText})" }
+            val formattedTemp = UnitFormatters.formatTemp(intel.temperatureC, useCelsius)
+            val tempPart = formattedTemp?.let { "$it (${intel.weatherSummary})" }
                 ?: intel.weatherSummary
             val smartChecklistAdditions = buildList {
                 add(TripChecklistItem("chk_${UUID.randomUUID().toString().take(5)}", "Adapter: ${intel.plugText}"))
@@ -67,32 +70,40 @@ object RelaxAiEngine {
         }
 
         // 2. Adjust Morning Start Time / Slow Mornings / Early Bird
-        if (lower.contains("slow morning") || lower.contains("later") || lower.contains("start at") || lower.contains("early")) {
-            val explicitHour = Regex("(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?").find(lower)
+        if (lower.contains("slow morning") || lower.contains("later") || lower.contains("start at") || Regex("\\bearly\\b").containsMatchIn(lower)) {
+            val strippedDayRefs = lower.replace(Regex("\\bday\\s*\\d+\\b"), "")
+            val explicitHour = Regex("(?:at\\s+)(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?|\\b(\\d{1,2}):(\\d{2})\\s*(am|pm)?|\\b(\\d{1,2})\\s*(am|pm)\\b")
+                .find(strippedDayRefs)
             val (newHour, newMin) = if (explicitHour != null) {
-                var h = explicitHour.groupValues[1].toIntOrNull() ?: 10
-                val m = explicitHour.groupValues[2].toIntOrNull() ?: 0
-                val ampm = explicitHour.groupValues[3]
+                val hStr = explicitHour.groupValues[1].ifBlank { explicitHour.groupValues[4].ifBlank { explicitHour.groupValues[7] } }
+                val mStr = explicitHour.groupValues[2].ifBlank { explicitHour.groupValues[5] }
+                val ampm = explicitHour.groupValues[3].ifBlank { explicitHour.groupValues[6].ifBlank { explicitHour.groupValues[8] } }
+                var h = hStr.toIntOrNull() ?: 10
+                val m = mStr.toIntOrNull() ?: 0
                 if (ampm == "pm" && h < 12) h += 12
-                h.coerceIn(6, 16) to m.coerceIn(0, 45)
-            } else if (lower.contains("early")) {
+                if (ampm == "am" && h == 12) h = 0
+                h.coerceIn(6, 18) to m.coerceIn(0, 59)
+            } else if (Regex("\\bearly\\b").containsMatchIn(lower)) {
                 8 to 0
             } else {
                 10 to 30
             }
 
             val updatedDays = trip.days.map { day ->
-                val adjusted = day.copy(startHour = newHour, startMinute = newMin)
-                SmartLocationParser.recomputeDayTimeline(adjusted, spotMap, trip.preferredTransport)
+                if (explicitDayMatch == null || day.dayNumber == targetDayNum) {
+                    val adjusted = day.copy(startHour = newHour, startMinute = newMin)
+                    SmartLocationParser.recomputeDayTimeline(adjusted, spotMap, trip.preferredTransport)
+                } else day
             }
             val formattedStart = SmartLocationParser.formatMinutesFromMidnight(newHour * 60 + newMin)
+            val scopeText = if (explicitDayMatch != null) "Day $targetDayNum" else "every day"
             return AiTripMutationResult(
                 updatedTrip = trip.copy(days = updatedDays),
                 replyMessage = AssistantMessage(
                     id = "ai_${UUID.randomUUID().toString().take(6)}",
                     isUser = false,
-                    text = "Updated every day in ${trip.destination} to begin at $formattedStart and recalculated all stop arrival times.",
-                    actionBadge = "Days start at $formattedStart"
+                    text = "Updated $scopeText in ${trip.destination} to begin at $formattedStart and recalculated stop arrival times.",
+                    actionBadge = "Starts at $formattedStart"
                 )
             )
         }

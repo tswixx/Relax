@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import travel.rhyme.app.R
 import travel.rhyme.app.ui.theme.RethinkSansFamily
 import travel.rhyme.app.ui.theme.RhymeColors
@@ -170,6 +171,10 @@ fun <T> RelaxWheelPicker(
     val flingBehavior = rememberSnapFlingBehavior(lazyListState = listState)
     val haptic = LocalHapticFeedback.current
     val itemHeightPx = with(LocalDensity.current) { itemHeight.toPx() }
+    val coroutineScope = rememberCoroutineScope()
+
+    val currentSelectedIndex by rememberUpdatedState(selectedIndex)
+    val currentOnSelectedIndexChange by rememberUpdatedState(onSelectedIndexChange)
 
     val centeredIndex by remember(items.size) {
         derivedStateOf {
@@ -179,22 +184,33 @@ fun <T> RelaxWheelPicker(
         }
     }
 
-    var hasInteracted by remember { mutableStateOf(false) }
+    var isProgrammaticScroll by remember { mutableStateOf(false) }
+    var userDragging by remember { mutableStateOf(false) }
+
     LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress) hasInteracted = true
+        if (listState.isScrollInProgress && !isProgrammaticScroll) {
+            userDragging = true
+        } else if (!listState.isScrollInProgress) {
+            userDragging = false
+        }
     }
 
     LaunchedEffect(centeredIndex) {
-        if (hasInteracted && centeredIndex != selectedIndex) {
+        if (userDragging && !isProgrammaticScroll && centeredIndex != currentSelectedIndex) {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            onSelectedIndexChange(centeredIndex)
+            currentOnSelectedIndexChange(centeredIndex)
         }
     }
 
     LaunchedEffect(selectedIndex, items.size) {
         val clamped = selectedIndex.coerceIn(0, items.lastIndex)
         if (!listState.isScrollInProgress && centeredIndex != clamped) {
-            listState.scrollToItem(clamped)
+            isProgrammaticScroll = true
+            try {
+                listState.scrollToItem(clamped)
+            } finally {
+                isProgrammaticScroll = false
+            }
         }
     }
 
@@ -245,8 +261,16 @@ fun <T> RelaxWheelPicker(
                             cameraDistance = 12f * density
                         }
                         .clickable {
-                            hasInteracted = true
-                            onSelectedIndexChange(index)
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            currentOnSelectedIndexChange(index)
+                            coroutineScope.launch {
+                                isProgrammaticScroll = true
+                                try {
+                                    listState.animateScrollToItem(index)
+                                } finally {
+                                    isProgrammaticScroll = false
+                                }
+                            }
                         },
                     contentAlignment = Alignment.Center
                 ) {
@@ -278,7 +302,12 @@ fun RelaxDateWheelSelector(
     var editingReturnDate by remember { mutableStateOf(false) }
     val activeDate = if (editingReturnDate) endDate else startDate
 
-    val years = remember { (LocalDate.now().year..(LocalDate.now().year + 3)).toList() }
+    val years = remember(startDate.year, endDate.year) {
+        val nowYear = LocalDate.now().year
+        val minYear = minOf(nowYear - 2, startDate.year, endDate.year)
+        val maxYear = maxOf(nowYear + 5, startDate.year, endDate.year)
+        (minYear..maxYear).toList()
+    }
     val months = remember { (1..12).toList() }
     val daysInActiveMonth = remember(activeDate.year, activeDate.monthValue) {
         val ym = YearMonth.of(activeDate.year, activeDate.monthValue)
@@ -405,7 +434,7 @@ data class SheetOptionItem<T>(
     val value: T,
     val title: String,
     val subtitle: String = "",
-    @DrawableRes val iconRes: Int? = null
+    @param:DrawableRes val iconRes: Int? = null
 )
 
 /**
