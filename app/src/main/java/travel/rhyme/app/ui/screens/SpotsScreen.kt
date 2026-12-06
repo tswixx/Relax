@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -182,7 +183,7 @@ fun SpotsScreen(
                         .clip(CircleShape)
                         .background(RhymeColors.RhymeBlueSoft)
                 ) {
-                    Icon(Icons.Rounded.PlaylistAdd, contentDescription = "New List", tint = RhymeColors.RhymeBlue)
+                    Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = "New List", tint = RhymeColors.RhymeBlue)
                 }
             }
 

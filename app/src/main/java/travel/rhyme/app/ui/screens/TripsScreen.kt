@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -397,7 +398,7 @@ private fun TripSummaryCard(
                     style = MaterialTheme.typography.labelLarge,
                     color = RhymeColors.RhymeBlue
                 )
-                Icon(Icons.Rounded.ArrowForward, contentDescription = null, tint = RhymeColors.RhymeBlue, modifier = Modifier.size(16.dp))
+                Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, tint = RhymeColors.RhymeBlue, modifier = Modifier.size(16.dp))
             }
         }
     }

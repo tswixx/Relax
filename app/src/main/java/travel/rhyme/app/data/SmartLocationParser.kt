@@ -315,7 +315,7 @@ object SmartLocationParser {
             val matchingList = existingLists.firstOrNull { list ->
                 list.name.contains(spot.city, ignoreCase = true) ||
                     list.name.contains(spot.country, ignoreCase = true) ||
-                    allSpots.any { s -> spot.listIds != null && list.id in s.listIds && s.city.equals(spot.city, true) }
+                    allSpots.any { s -> list.id in s.listIds && s.city.equals(spot.city, true) }
             }
             if (matchingList != null) {
                 AutoSortProposal(

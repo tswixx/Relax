@@ -27,19 +27,32 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: "temurin"
           java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Configure Android SDK and accept licenses
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "sdk.dir=$SDK_DIR" > local.properties
 
-      - name: Setup Gradle cache
-        uses: gradle/actions/setup-gradle@v4
+          SDKMANAGER=$(find "$SDK_DIR/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$SDKMANAGER" ]; then
+            echo "Error: sdkmanager not found under $SDK_DIR"
+            exit 1
+          fi
+
+          yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses > /dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_DIR" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Make gradlew executable
         run: chmod +x ./gradlew
@@ -70,7 +83,7 @@ jobs:
           ANDROID_KEY_PASSWORD: rhymeandroid
         run: ./gradlew :app:assembleRelease --no-daemon
 
-      - name: Prepare installable APK output
+      - name: Verify and stage installable APK
         id: apk_out
         run: |
           mkdir -p dist
@@ -81,13 +94,18 @@ jobs:
             SRC_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
             OUT_NAME="Rhyme-Android-release.apk"
           fi
+
+          APKSIGNER="${ANDROID_HOME}/build-tools/35.0.0/apksigner"
+          if [ -x "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose "$SRC_APK"
+          fi
+
           cp "$SRC_APK" "dist/$OUT_NAME"
           ls -lh "dist/$OUT_NAME"
           echo "apk_path=dist/$OUT_NAME" >> "$GITHUB_OUTPUT"
-          echo "apk_name=$OUT_NAME" >> "$GITHUB_OUTPUT"
 
       - name: Upload Installable APK Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Rhyme-Android-${{ inputs.build_type }}-apk
           path: ${{ steps.apk_out.outputs.apk_path }}
