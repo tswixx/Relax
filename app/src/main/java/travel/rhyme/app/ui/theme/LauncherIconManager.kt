@@ -7,7 +7,7 @@ import travel.rhyme.app.model.RelaxThemePreset
 
 object LauncherIconManager {
 
-    private fun isAliasCurrentlyEnabled(
+    fun isAliasActive(
         pm: PackageManager,
         pkg: String,
         preset: RelaxThemePreset
@@ -21,9 +21,8 @@ object LauncherIconManager {
     }
 
     /**
-     * Synchronizes the active Android Home Screen launcher icon alias to match [targetPreset].
-     * Called when leaving foreground (`MainActivity.onStop`) so switching palettes mid-session
-     * never causes the Android launcher/task manager to abruptly finish the open Activity.
+     * Immediately updates the enabled `<activity-alias>` so the Android Apps Screen & Home Screen
+     * display the launcher icon matching [targetPreset].
      */
     fun syncLauncherIcon(context: Context, targetPreset: RelaxThemePreset) {
         val appContext = context.applicationContext
@@ -31,26 +30,28 @@ object LauncherIconManager {
         val pkg = appContext.packageName
 
         runCatching {
-            val enabledPresets = RelaxThemePreset.entries.filter {
-                isAliasCurrentlyEnabled(pm, pkg, it)
-            }
-            if (enabledPresets.size == 1 && enabledPresets.first() == targetPreset) {
+            val activePresets = RelaxThemePreset.entries.filter { isAliasActive(pm, pkg, it) }
+            if (activePresets.size == 1 && activePresets.first() == targetPreset) {
                 return
             }
 
-            // Enable the target alias first so a launcher icon always remains active
-            val targetComponent = ComponentName(pkg, targetPreset.launcherAliasClassName)
-            pm.setComponentEnabledSetting(
-                targetComponent,
-                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                PackageManager.DONT_KILL_APP
-            )
+            // 1. Explicitly enable the target launcher alias first so the app always has an active launcher entry
+            val targetComp = ComponentName(pkg, targetPreset.launcherAliasClassName)
+            if (pm.getComponentEnabledSetting(targetComp) != PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
+                pm.setComponentEnabledSetting(
+                    targetComp,
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                    PackageManager.DONT_KILL_APP
+                )
+            }
 
-            // Disable all other launcher aliases
+            // 2. Explicitly disable all 6 other aliases (never rely on DEFAULT state)
             for (preset in RelaxThemePreset.entries) {
-                if (preset != targetPreset && isAliasCurrentlyEnabled(pm, pkg, preset)) {
+                if (preset == targetPreset) continue
+                val comp = ComponentName(pkg, preset.launcherAliasClassName)
+                if (pm.getComponentEnabledSetting(comp) != PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
                     pm.setComponentEnabledSetting(
-                        ComponentName(pkg, preset.launcherAliasClassName),
+                        comp,
                         PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
                         PackageManager.DONT_KILL_APP
                     )

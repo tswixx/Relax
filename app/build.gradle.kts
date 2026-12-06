@@ -14,8 +14,8 @@ android {
         applicationId = "travel.rhyme.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "2.0.0"
+        versionCode = 11
+        versionName = "2.1.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -23,10 +23,16 @@ android {
     }
 
     signingConfigs {
-        val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
-        if (!keystorePath.isNullOrBlank() && file(keystorePath).exists()) {
+        val envKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+        val localPermanentKeystore = rootProject.file("keystore/relax-release.jks")
+        val resolvedKeystore = when {
+            !envKeystorePath.isNullOrBlank() && file(envKeystorePath).exists() -> file(envKeystorePath)
+            localPermanentKeystore.exists() -> localPermanentKeystore
+            else -> null
+        }
+        if (resolvedKeystore != null) {
             create("releaseCustom") {
-                storeFile = file(keystorePath)
+                storeFile = resolvedKeystore
                 storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: "relaxandroid"
                 keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "relax"
                 keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: "relaxandroid"

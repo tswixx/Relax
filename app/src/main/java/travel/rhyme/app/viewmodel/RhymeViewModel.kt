@@ -9,6 +9,8 @@ import androidx.datastore.preferences.preferencesDataStore
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -16,6 +18,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import travel.rhyme.app.data.*
 import travel.rhyme.app.model.*
+import travel.rhyme.app.ui.theme.LauncherIconManager
 import travel.rhyme.app.ui.theme.RhymeColors
 import travel.rhyme.app.widget.RelaxCountdownWidgetReceiver
 import java.net.URI
@@ -80,6 +83,7 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
     val showConfetti: StateFlow<Boolean> = _showConfetti.asStateFlow()
 
     private var previousTripSnapshot: Trip? = null
+    private var iconSyncJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -93,7 +97,8 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
                     val migrated = backfillSavedInputsIfNeeded(restored)
                     RhymeColors.applyPreset(migrated.profile.themePreset)
                     _appState.value = migrated
-                    RelaxCountdownWidgetReceiver.syncTripsToWidget(context, migrated.trips)
+                    RelaxCountdownWidgetReceiver.syncTripsToWidget(context, migrated.trips, migrated.profile.themePreset)
+                    LauncherIconManager.syncLauncherIcon(context, migrated.profile.themePreset)
                 }
             }
             _isHydrated.value = true
@@ -142,7 +147,7 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
         _selectedSpot.value?.let { sel ->
             _selectedSpot.value = updated.spots.find { it.id == sel.id }
         }
-        RelaxCountdownWidgetReceiver.syncTripsToWidget(getApplication(), updated.trips)
+        RelaxCountdownWidgetReceiver.syncTripsToWidget(getApplication(), updated.trips, updated.profile.themePreset)
     }
 
     /**
@@ -305,6 +310,20 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun handleIncomingOpenTripFromWidget(tripId: String) {
+        runWhenHydrated {
+            val found = _appState.value.trips.find { it.id == tripId }
+            if (found != null) {
+                _activeTab.value = AppMainTab.TRIPS
+                _selectedListId.value = null
+                _showCreateTripWizard.value = false
+                _selectedTripId.value = found.id
+            } else {
+                _activeTab.value = AppMainTab.TRIPS
+            }
+        }
+    }
+
     fun consumePendingSharedText() {
         _pendingSharedText.value = null
     }
@@ -357,6 +376,7 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
         if (!_pendingSharedText.value.isNullOrBlank() || _pendingSharedImageUris.value.isNotEmpty()) {
             _showAddImportSheet.value = true
         }
+        LauncherIconManager.syncLauncherIcon(getApplication(), _appState.value.profile.themePreset)
         showToast("Welcome to Relax, ${displayName.trim().ifBlank { "Traveller" }}!")
     }
 
@@ -404,11 +424,28 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
         showToast("Added Kyoto starter example", withConfetti = true)
     }
 
-    fun setThemePreset(preset: RelaxThemePreset) {
+    fun setThemePreset(preset: RelaxThemePreset, applyLauncherIconNow: Boolean = true) {
         updateAndPersist { state ->
             state.copy(profile = state.profile.copy(themePreset = preset))
         }
         showToast("Theme & app icon: ${preset.displayName}")
+        if (applyLauncherIconNow) {
+            iconSyncJob?.cancel()
+            iconSyncJob = viewModelScope.launch {
+                val context = getApplication<Application>()
+                val snapshot = _appState.value
+                runCatching {
+                    val serialized = withContext(Dispatchers.Default) {
+                        json.encodeToString(snapshot)
+                    }
+                    context.relaxDataStore.edit { editPrefs ->
+                        editPrefs[stateKey] = serialized
+                    }
+                }
+                delay(180)
+                LauncherIconManager.syncLauncherIcon(context, preset)
+            }
+        }
     }
 
     fun setMapStyle(style: MapTileStyle) {
@@ -1657,6 +1694,101 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
             state.copy(savedInputs = state.savedInputs.filterNot { it.id == inputId })
         }
         showToast("Removed from Vault")
+    }
+
+    // ---- Trip Budget, Expenses & Boarding Pass / PDF Ticket Attachments ----
+    fun updateTripBudget(tripId: String, budgetLimit: Double, currencySymbol: String) {
+        updateAndPersist { state ->
+            state.copy(
+                trips = state.trips.map { t ->
+                    if (t.id == tripId) {
+                        t.copy(
+                            budgetLimit = budgetLimit.coerceAtLeast(0.0),
+                            budgetCurrency = currencySymbol.trim().ifBlank { "$" }
+                        )
+                    } else t
+                }
+            )
+        }
+        showToast("Updated trip budget")
+    }
+
+    fun addTripExpense(
+        tripId: String,
+        title: String,
+        amount: Double,
+        category: ExpenseCategory,
+        note: String = ""
+    ) {
+        if (title.isBlank() || amount <= 0.0) return
+        val newExpense = TripExpense(
+            id = "exp_${UUID.randomUUID().toString().take(8)}",
+            title = title.trim(),
+            amount = amount,
+            category = category,
+            note = note.trim()
+        )
+        updateAndPersist { state ->
+            state.copy(
+                trips = state.trips.map { t ->
+                    if (t.id == tripId) t.copy(expenses = listOf(newExpense) + t.expenses) else t
+                }
+            )
+        }
+        showToast("Logged expense: ${newExpense.title}")
+    }
+
+    fun deleteTripExpense(tripId: String, expenseId: String) {
+        updateAndPersist { state ->
+            state.copy(
+                trips = state.trips.map { t ->
+                    if (t.id == tripId) t.copy(expenses = t.expenses.filterNot { it.id == expenseId }) else t
+                }
+            )
+        }
+        showToast("Removed expense")
+    }
+
+    fun attachTripDocument(
+        tripId: String,
+        uri: Uri,
+        customTitle: String,
+        kind: TripAttachmentKind
+    ) {
+        viewModelScope.launch {
+            val saved = SocialMediaService.persistDocumentAttachmentToVault(getApplication(), uri)
+            if (saved == null) {
+                showToast("Could not attach file")
+                return@launch
+            }
+            val (localUri, detectedTitle, mime) = saved
+            val attachment = TripAttachment(
+                id = "att_${UUID.randomUUID().toString().take(8)}",
+                title = customTitle.trim().ifBlank { detectedTitle },
+                kind = kind,
+                localUriString = localUri,
+                mimeType = mime
+            )
+            updateAndPersist { state ->
+                state.copy(
+                    trips = state.trips.map { t ->
+                        if (t.id == tripId) t.copy(attachments = listOf(attachment) + t.attachments) else t
+                    }
+                )
+            }
+            showToast("Attached ${attachment.title}")
+        }
+    }
+
+    fun deleteTripAttachment(tripId: String, attachmentId: String) {
+        updateAndPersist { state ->
+            state.copy(
+                trips = state.trips.map { t ->
+                    if (t.id == tripId) t.copy(attachments = t.attachments.filterNot { it.id == attachmentId }) else t
+                }
+            )
+        }
+        showToast("Removed attachment")
     }
 
     // ---- Flights Tracker ----

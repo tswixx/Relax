@@ -2,6 +2,7 @@ package travel.rhyme.app.data
 
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.text.Html
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
@@ -28,13 +29,17 @@ data class ExtractedSocialPost(
     val videoStreamUrl: String,
     val sourceType: SourceType,
     val explicitLat: Double? = null,
-    val explicitLng: Double? = null
+    val explicitLng: Double? = null,
+    val taggedPoiName: String = "",
+    val taggedPoiCity: String = ""
 )
 
 object SocialMediaService {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-    private const val UA = "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 RelaxApp/2.0"
+    private const val UA = "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 RelaxApp/2.1"
+    private const val DESKTOP_BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    private const val BOT_PREVIEW_UA = "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)"
 
     /**
      * Pulls REAL, playable social media travel videos (.mp4 / HLS) live from public social timelines
@@ -185,19 +190,51 @@ object SocialMediaService {
         collected.values.toList()
     }
 
+    private fun classifySourceFromUrl(u: String): SourceType = when {
+        u.contains("tiktok.com", true) -> SourceType.TIKTOK
+        u.contains("instagram.com", true) -> SourceType.INSTAGRAM
+        u.contains("youtube.com", true) || u.contains("youtu.be", true) -> SourceType.YOUTUBE
+        u.contains("maps.app.goo.gl", true) || u.contains("google.com/maps", true) || u.contains("goo.gl/maps", true) -> SourceType.GOOGLE_MAPS
+        else -> SourceType.WEB
+    }
+
+    private fun isBoilerplatePlatformTitle(s: String): Boolean {
+        val norm = s.trim().lowercase(Locale.US)
+        if (norm.isBlank()) return true
+        return norm in setOf(
+            "tiktok", "tiktok - make your day", "make your day",
+            "instagram", "log in • instagram", "login • instagram",
+            "youtube", "- youtube", "google maps", "before you continue to youtube",
+            "before you continue to google"
+        )
+    }
+
+    private fun cleanSocialTitle(s: String): String {
+        val trimmed = s.trim()
+            .removeSuffix(" - YouTube")
+            .removeSuffix(" | TikTok")
+            .trim()
+        return if (isBoilerplatePlatformTitle(trimmed)) "" else trimmed
+    }
+
+    private fun extractYoutubeId(url: String): String? {
+        val m = Regex("(?:youtu\\.be/|youtube\\.com/(?:shorts/|watch\\?v=|embed/|live/))([A-Za-z0-9_-]{11})").find(url)
+        return m?.groupValues?.getOrNull(1)
+    }
+
+    private fun extractInstagramShortcode(url: String): String? {
+        val m = Regex("instagram\\.com/(?:[^/]+/)?(?:reel|reels|p|tv)/([A-Za-z0-9_-]{5,24})").find(url)
+        return m?.groupValues?.getOrNull(1)
+    }
+
     /**
-     * Fetches real metadata (title, caption, author, coordinates, OpenGraph/oEmbed) from ANY URL
-     * (TikTok, Instagram, YouTube, Google Maps, travel blogs) so spot extraction matches the ACTUAL link!
+     * Fetches real metadata (title, full caption, on-screen stickers, video description, POI location tags,
+     * OpenGraph/oEmbed, and coordinates) from ANY URL (TikTok short/full links, Instagram Reels/Posts,
+     * YouTube Shorts/Videos, Google Maps, or travel blogs).
      */
     suspend fun fetchPostMetadataFromUrl(rawUrl: String): ExtractedSocialPost = withContext(Dispatchers.IO) {
         val cleanUrl = extractFirstUrl(rawUrl) ?: rawUrl.trim()
-        val detectedSource = when {
-            cleanUrl.contains("tiktok.com", true) -> SourceType.TIKTOK
-            cleanUrl.contains("instagram.com", true) -> SourceType.INSTAGRAM
-            cleanUrl.contains("youtube.com", true) || cleanUrl.contains("youtu.be", true) -> SourceType.YOUTUBE
-            cleanUrl.contains("maps.app.goo.gl", true) || cleanUrl.contains("google.com/maps", true) || cleanUrl.contains("goo.gl/maps", true) -> SourceType.GOOGLE_MAPS
-            else -> SourceType.WEB
-        }
+        var detectedSource = classifySourceFromUrl(cleanUrl)
 
         var finalUrl = cleanUrl
         var title = ""
@@ -207,40 +244,12 @@ object SocialMediaService {
         var videoStream = ""
         var explicitLat: Double? = null
         var explicitLng: Double? = null
+        var taggedPoiName = ""
+        var taggedPoiCity = ""
+        val extraExtractedLines = mutableListOf<String>()
 
-        // 1. TikTok official oEmbed API (returns real video caption & creator!)
-        if (detectedSource == SourceType.TIKTOK) {
-            runCatching {
-                val oembed = "https://www.tiktok.com/oembed?url=${URLEncoder.encode(cleanUrl, "UTF-8")}"
-                val req = Request.Builder().url(oembed).header("User-Agent", UA).build()
-                WorldPlacesService.httpClient.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                        title = obj["title"]?.jsonPrimitive?.content.orEmpty()
-                        author = obj["author_name"]?.jsonPrimitive?.content.orEmpty()
-                        thumb = obj["thumbnail_url"]?.jsonPrimitive?.content.orEmpty()
-                    }
-                }
-            }
-        }
-
-        // 2. YouTube official oEmbed API (returns exact video title & channel!)
-        if (detectedSource == SourceType.YOUTUBE) {
-            runCatching {
-                val oembed = "https://www.youtube.com/oembed?url=${URLEncoder.encode(cleanUrl, "UTF-8")}&format=json"
-                val req = Request.Builder().url(oembed).header("User-Agent", UA).build()
-                WorldPlacesService.httpClient.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                        title = obj["title"]?.jsonPrimitive?.content.orEmpty()
-                        author = obj["author_name"]?.jsonPrimitive?.content.orEmpty()
-                        thumb = obj["thumbnail_url"]?.jsonPrimitive?.content.orEmpty()
-                    }
-                }
-            }
-        }
-
-        // 3. Follow redirects + scrape OpenGraph / HTML <title> / Google Maps coordinates
+        // 1. Follow redirects FIRST (crucial for vm.tiktok.com, vt.tiktok.com, tiktok.com/t/, maps.app.goo.gl, instagram.com/share/...)
+        var initialHtml = ""
         runCatching {
             val pathLower = cleanUrl.substringBefore("?").lowercase(Locale.US)
             if (pathLower.endsWith(".mp4") || pathLower.endsWith(".m3u8") || pathLower.endsWith(".webm") || pathLower.endsWith(".mov")) {
@@ -249,11 +258,15 @@ object SocialMediaService {
             }
             val req = Request.Builder()
                 .url(cleanUrl)
-                .header("User-Agent", UA)
+                .header("User-Agent", DESKTOP_BROWSER_UA)
                 .header("Accept-Language", "en-US,en;q=0.9")
+                .header("Cookie", "CONSENT=YES+1")
                 .build()
             WorldPlacesService.httpClient.newCall(req).execute().use { resp ->
                 finalUrl = resp.request.url.toString()
+                detectedSource = classifySourceFromUrl(finalUrl).let {
+                    if (it == SourceType.WEB) detectedSource else it
+                }
                 val contentType = resp.header("Content-Type")?.lowercase(Locale.US).orEmpty()
                 val resolvedPathLower = finalUrl.substringBefore("?").lowercase(Locale.US)
                 if (contentType.startsWith("video/") ||
@@ -264,63 +277,362 @@ object SocialMediaService {
                     videoStream = finalUrl
                     return@use
                 }
-
-                // Parse Google Maps URL coordinates & place name if present!
-                val coordMatch = Regex("@(-?\\d+\\.\\d+),(-?\\d+\\.\\d+)").find(finalUrl)
-                    ?: Regex("!3d(-?\\d+\\.\\d+)!4d(-?\\d+\\.\\d+)").find(finalUrl)
-                if (coordMatch != null) {
-                    explicitLat = coordMatch.groupValues[1].toDoubleOrNull()
-                    explicitLng = coordMatch.groupValues[2].toDoubleOrNull()
-                }
-                val placePathMatch = Regex("/maps/place/([^/@?]+)").find(finalUrl)
-                if (placePathMatch != null && title.isBlank()) {
-                    title = URLDecoder.decode(placePathMatch.groupValues[1].replace("+", " "), "UTF-8")
-                }
-
-                val html = resp.body?.source()?.let { src ->
-                    src.request(120_000L)
-                    val len = minOf(src.buffer.size, 120_000L)
+                initialHtml = resp.body?.source()?.let { src ->
+                    src.request(700_000L)
+                    val len = minOf(src.buffer.size, 700_000L)
                     src.buffer.clone().readString(len, Charsets.UTF_8)
                 }.orEmpty()
-                if (title.isBlank()) {
-                    title = extractMetaTag(html, "og:title")
-                        ?: extractHtmlTitle(html)
-                        ?: ""
-                }
-                if (description.isBlank()) {
-                    description = extractMetaTag(html, "og:description")
-                        ?: extractMetaTag(html, "description")
-                        ?: ""
-                }
-                if (thumb.isBlank()) {
-                    thumb = extractMetaTag(html, "og:image").orEmpty()
-                }
-                if (videoStream.isBlank()) {
-                    videoStream = extractMetaTag(html, "og:video:secure_url")
-                        ?: extractMetaTag(html, "og:video")
-                        ?: ""
+            }
+        }
+
+        // 2. Platform-specific deep metadata extraction
+        if (detectedSource == SourceType.GOOGLE_MAPS || finalUrl.contains("/maps/", true)) {
+            val coordMatch = Regex("!3d(-?\\d+\\.\\d+)!4d(-?\\d+\\.\\d+)").find(finalUrl)
+                ?: Regex("@(-?\\d+\\.\\d+),(-?\\d+\\.\\d+)").find(finalUrl)
+                ?: Regex("[?&](?:ll|q)=(-?\\d+\\.\\d+),(-?\\d+\\.\\d+)").find(finalUrl)
+            if (coordMatch != null) {
+                explicitLat = coordMatch.groupValues[1].toDoubleOrNull()
+                explicitLng = coordMatch.groupValues[2].toDoubleOrNull()
+            }
+            val placePathMatch = Regex("/maps/place/([^/@?]+)").find(finalUrl)
+                ?: Regex("[?&](?:q|query)=([^&]+)").find(finalUrl)
+            if (placePathMatch != null) {
+                val decoded = runCatching {
+                    URLDecoder.decode(placePathMatch.groupValues[1].replace("+", " "), "UTF-8")
+                }.getOrDefault("")
+                if (decoded.isNotBlank() && !decoded.matches(Regex("^-?\\d+\\.\\d+,-?\\d+\\.\\d+$"))) {
+                    title = cleanSocialTitle(decoded)
+                    taggedPoiName = title
                 }
             }
         }
 
-        // Also include any extra caption text the user pasted alongside the URL
+        if (detectedSource == SourceType.TIKTOK) {
+            val canonicalTikTokUrl = finalUrl.substringBefore("?")
+            // 2a. TikTok oEmbed on the resolved canonical URL
+            for (candidateOembedUrl in listOf(canonicalTikTokUrl, cleanUrl).distinct()) {
+                if (title.isNotBlank()) break
+                runCatching {
+                    val oembed = "https://www.tiktok.com/oembed?url=${URLEncoder.encode(candidateOembedUrl, "UTF-8")}"
+                    val req = Request.Builder().url(oembed).header("User-Agent", DESKTOP_BROWSER_UA).build()
+                    WorldPlacesService.httpClient.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                            title = cleanSocialTitle(obj["title"]?.jsonPrimitive?.content.orEmpty())
+                            author = obj["author_name"]?.jsonPrimitive?.content.orEmpty()
+                            thumb = obj["thumbnail_url"]?.jsonPrimitive?.content.orEmpty()
+                        }
+                    }
+                }
+            }
+
+            // 2b. Parse TikTok __UNIVERSAL_DATA_FOR_REHYDRATION__ JSON (POI location tag, full desc, on-screen text stickers, photo slides!)
+            if (initialHtml.isNotBlank()) {
+                parseTikTokHydrationJson(initialHtml)?.let { tk ->
+                    if (tk.caption.isNotBlank()) description = tk.caption
+                    if (title.isBlank() && tk.caption.isNotBlank()) title = tk.caption.lineSequence().first().take(90)
+                    if (author.isBlank() && tk.author.isNotBlank()) author = tk.author
+                    if (thumb.isBlank() && tk.coverUrl.isNotBlank()) thumb = tk.coverUrl
+                    if (tk.poiName.isNotBlank()) taggedPoiName = tk.poiName
+                    if (tk.poiCity.isNotBlank()) taggedPoiCity = tk.poiCity
+                    extraExtractedLines.addAll(tk.overlayTexts)
+                }
+            }
+
+            // 2c. Resilient public TikTok API fallback when TikTok HTML serves JS challenge on mobile networks
+            if (title.isBlank() && description.isBlank() && taggedPoiName.isBlank()) {
+                runCatching {
+                    val api = "https://www.tikwm.com/api/?url=${URLEncoder.encode(finalUrl, "UTF-8")}"
+                    val req = Request.Builder().url(api).header("User-Agent", DESKTOP_BROWSER_UA).build()
+                    WorldPlacesService.httpClient.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val data = json.parseToJsonElement(resp.body?.string().orEmpty())
+                                .jsonObject["data"]?.jsonObject
+                            if (data != null) {
+                                val tkTitle = data["title"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                                if (tkTitle.isNotBlank()) {
+                                    description = tkTitle
+                                    title = tkTitle.lineSequence().first().take(90)
+                                }
+                                author = data["author"]?.jsonObject?.get("unique_id")?.jsonPrimitive?.contentOrNull
+                                    ?: author
+                                thumb = data["origin_cover"]?.jsonPrimitive?.contentOrNull
+                                    ?: data["cover"]?.jsonPrimitive?.contentOrNull
+                                    ?: thumb
+                                videoStream = data["play"]?.jsonPrimitive?.contentOrNull ?: videoStream
+                                val poiObj = data["poi_info"]?.jsonObject ?: data["poi"]?.jsonObject
+                                if (poiObj != null) {
+                                    taggedPoiName = poiObj["poi_name"]?.jsonPrimitive?.contentOrNull
+                                        ?: poiObj["name"]?.jsonPrimitive?.contentOrNull
+                                        ?: taggedPoiName
+                                    taggedPoiCity = poiObj["city"]?.jsonPrimitive?.contentOrNull ?: taggedPoiCity
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (detectedSource == SourceType.INSTAGRAM) {
+            val shortcode = extractInstagramShortcode(finalUrl) ?: extractInstagramShortcode(cleanUrl)
+            // 2a. Public Instagram Captioned Embed page (returns full multi-line caption & tagged location without login!)
+            if (!shortcode.isNullOrBlank()) {
+                runCatching {
+                    val embedUrl = "https://www.instagram.com/p/$shortcode/embed/captioned/"
+                    val req = Request.Builder()
+                        .url(embedUrl)
+                        .header("User-Agent", DESKTOP_BROWSER_UA)
+                        .header("Accept-Language", "en-US,en;q=0.9")
+                        .build()
+                    WorldPlacesService.httpClient.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val embedHtml = resp.body?.string().orEmpty()
+                            Regex("class=[\"']UsernameText[\"'][^>]*>([^<]+)<").find(embedHtml)?.let {
+                                author = stripHtml(it.groupValues[1]).trim()
+                            }
+                            Regex("class=[\"']Location[\"'][^>]*>([^<]+)<").find(embedHtml)?.let {
+                                val loc = stripHtml(it.groupValues[1]).trim()
+                                if (loc.isNotBlank()) taggedPoiName = loc
+                            }
+                            Regex("class=[\"']EmbeddedMediaImage[\"'][^>]+src=[\"']([^\"']+)[\"']").find(embedHtml)?.let {
+                                thumb = stripHtml(it.groupValues[1]).replace("&amp;", "&")
+                            }
+                            val capMatch = Regex("class=[\"']Caption[\"'][^>]*>(.*?)</div>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)).find(embedHtml)
+                            if (capMatch != null) {
+                                var capRaw = capMatch.groupValues[1]
+                                    .replace(Regex("<a[^>]+class=[\"']CaptionUsername[\"'][^>]*>.*?</a>", RegexOption.DOT_MATCHES_ALL), "")
+                                    .replace(Regex("<div[^>]+class=[\"']CaptionCommentsExpand[\"'][^>]*>.*?</div>", RegexOption.DOT_MATCHES_ALL), "")
+                                    .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
+                                val cleanedCap = Html.fromHtml(capRaw, Html.FROM_HTML_MODE_LEGACY).toString()
+                                    .replace(Regex("(?i)view all \\d+ comments"), "")
+                                    .trim()
+                                if (cleanedCap.isNotBlank()) {
+                                    description = cleanedCap
+                                    title = cleanedCap.lineSequence().first().take(90)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2b. Social Preview Crawler fallback (facebookexternalhit returns full og:description caption)
+            if (description.isBlank()) {
+                runCatching {
+                    val req = Request.Builder()
+                        .url(finalUrl)
+                        .header("User-Agent", BOT_PREVIEW_UA)
+                        .build()
+                    WorldPlacesService.httpClient.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val botHtml = resp.body?.string().orEmpty()
+                            val ogDesc = extractMetaTag(botHtml, "og:description").orEmpty()
+                            val ogTitle = cleanSocialTitle(extractMetaTag(botHtml, "og:title").orEmpty())
+                            if (thumb.isBlank()) thumb = extractMetaTag(botHtml, "og:image").orEmpty()
+                            // Strip "1,234 likes, 56 comments - creator on Jan 1, 2026: \"Actual caption\""
+                            val quoted = Regex(":\\s*[\"“](.*)[\"”]\\.?$", RegexOption.DOT_MATCHES_ALL).find(ogDesc)?.groupValues?.getOrNull(1)
+                            val parsedDesc = (quoted ?: ogDesc).trim()
+                            if (parsedDesc.isNotBlank() && !isBoilerplatePlatformTitle(parsedDesc)) {
+                                description = parsedDesc
+                            }
+                            if (title.isBlank() && ogTitle.isNotBlank()) {
+                                title = ogTitle
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (detectedSource == SourceType.YOUTUBE) {
+            val ytId = extractYoutubeId(finalUrl) ?: extractYoutubeId(cleanUrl)
+            val watchUrl = if (ytId != null) "https://www.youtube.com/watch?v=$ytId" else finalUrl
+            if (ytId != null && thumb.isBlank()) {
+                thumb = "https://i.ytimg.com/vi/$ytId/hqdefault.jpg"
+            }
+
+            // 2a. Official YouTube oEmbed using normalized /watch?v= URL (works for YouTube Shorts too!)
+            runCatching {
+                val oembed = "https://www.youtube.com/oembed?url=${URLEncoder.encode(watchUrl, "UTF-8")}&format=json"
+                val req = Request.Builder().url(oembed).header("User-Agent", DESKTOP_BROWSER_UA).build()
+                WorldPlacesService.httpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                        title = cleanSocialTitle(obj["title"]?.jsonPrimitive?.content.orEmpty())
+                        author = obj["author_name"]?.jsonPrimitive?.content.orEmpty()
+                        thumb = obj["thumbnail_url"]?.jsonPrimitive?.content ?: thumb
+                    }
+                }
+            }
+
+            // 2b. Extract full YouTube video description & timestamp chapter titles from watch HTML
+            val ytHtml = if (initialHtml.contains("shortDescription")) {
+                initialHtml
+            } else {
+                runCatching {
+                    val req = Request.Builder()
+                        .url(watchUrl)
+                        .header("User-Agent", DESKTOP_BROWSER_UA)
+                        .header("Cookie", "CONSENT=YES+1")
+                        .build()
+                    WorldPlacesService.httpClient.newCall(req).execute().use { resp ->
+                        resp.body?.source()?.let { src ->
+                            src.request(700_000L)
+                            src.buffer.clone().readString(minOf(src.buffer.size, 700_000L), Charsets.UTF_8)
+                        }.orEmpty()
+                    }
+                }.getOrDefault("")
+            }
+
+            if (ytHtml.isNotBlank()) {
+                Regex("\"shortDescription\":\"((?:\\\\.|[^\"\\\\])*)\"").find(ytHtml)?.let { m ->
+                    val decodedDesc = runCatching {
+                        json.decodeFromString<String>("\"${m.groupValues[1]}\"")
+                    }.getOrDefault("")
+                    if (decodedDesc.isNotBlank()) {
+                        description = decodedDesc
+                    }
+                }
+                // Also extract YouTube video chapter titles (creators often name every restaurant/landmark in chapters!)
+                Regex("\"chapterRenderer\":\\{\"title\":\\{\"simpleText\":\"((?:\\\\.|[^\"\\\\])+)\"").findAll(ytHtml).forEach { cm ->
+                    val chTitle = runCatching {
+                        json.decodeFromString<String>("\"${cm.groupValues[1]}\"")
+                    }.getOrDefault("").trim()
+                    if (chTitle.length in 3..65 && !chTitle.equals("intro", true) && !chTitle.equals("outro", true)) {
+                        extraExtractedLines.add("📍 $chTitle")
+                    }
+                }
+            }
+        }
+
+        // 3. Generic OpenGraph / HTML fallback for blogs & any remaining fields
+        if (initialHtml.isNotBlank()) {
+            if (title.isBlank()) {
+                title = cleanSocialTitle(
+                    extractMetaTag(initialHtml, "og:title")
+                        ?: extractHtmlTitle(initialHtml)
+                        ?: ""
+                )
+            }
+            if (description.isBlank()) {
+                val ogDesc = extractMetaTag(initialHtml, "og:description")
+                    ?: extractMetaTag(initialHtml, "description")
+                    ?: ""
+                if (!isBoilerplatePlatformTitle(ogDesc)) {
+                    description = ogDesc
+                }
+            }
+            if (thumb.isBlank()) {
+                thumb = extractMetaTag(initialHtml, "og:image").orEmpty()
+            }
+            if (videoStream.isBlank()) {
+                videoStream = extractMetaTag(initialHtml, "og:video:secure_url")
+                    ?: extractMetaTag(initialHtml, "og:video")
+                    ?: ""
+            }
+        }
+
+        // Include any tagged POI + on-screen sticker texts + extra caption text pasted alongside the URL
         val extraUserText = rawUrl.replace(cleanUrl, "").trim()
-        val combinedDescription = listOf(title, description, extraUserText)
-            .filter { it.isNotBlank() }
-            .distinct()
-            .joinToString("\n")
+        val poiLine = if (taggedPoiName.isNotBlank()) {
+            if (taggedPoiCity.isNotBlank() && !taggedPoiName.contains(taggedPoiCity, true)) {
+                "📍 $taggedPoiName, $taggedPoiCity"
+            } else {
+                "📍 $taggedPoiName"
+            }
+        } else ""
+
+        val combinedDescription = buildList {
+            if (poiLine.isNotBlank()) add(poiLine)
+            if (title.isNotBlank()) add(title)
+            if (description.isNotBlank()) add(description)
+            addAll(extraExtractedLines)
+            if (extraUserText.isNotBlank()) add(extraUserText)
+        }.distinct().joinToString("\n")
+
+        val fallbackDisplayTitle = when {
+            title.isNotBlank() -> title
+            taggedPoiName.isNotBlank() -> taggedPoiName
+            description.isNotBlank() -> description.lineSequence().first().take(80)
+            else -> slugTitleFromUrl(finalUrl)
+        }
 
         ExtractedSocialPost(
             resolvedUrl = finalUrl,
-            title = title.ifBlank { slugTitleFromUrl(finalUrl) },
+            title = fallbackDisplayTitle,
             authorHandle = if (author.isNotBlank()) "@${author.removePrefix("@")}" else detectedSource.displayName,
             description = combinedDescription,
             thumbnailUrl = thumb,
             videoStreamUrl = videoStream,
             sourceType = detectedSource,
             explicitLat = explicitLat,
-            explicitLng = explicitLng
+            explicitLng = explicitLng,
+            taggedPoiName = taggedPoiName,
+            taggedPoiCity = taggedPoiCity
         )
+    }
+
+    private data class TikTokHydrationExtract(
+        val caption: String,
+        val author: String,
+        val coverUrl: String,
+        val poiName: String,
+        val poiCity: String,
+        val overlayTexts: List<String>
+    )
+
+    private fun parseTikTokHydrationJson(html: String): TikTokHydrationExtract? {
+        val scriptMatch = Regex(
+            "<script[^>]+id=[\"']__UNIVERSAL_DATA_FOR_REHYDRATION__[\"'][^>]*>(.*?)</script>",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
+        ).find(html) ?: return null
+
+        return runCatching {
+            val root = json.parseToJsonElement(scriptMatch.groupValues[1]).jsonObject
+            val defaultScope = root["__DEFAULT_SCOPE__"]?.jsonObject ?: return null
+            val itemStruct = defaultScope["webapp.video-detail"]
+                ?.jsonObject?.get("itemInfo")
+                ?.jsonObject?.get("itemStruct")?.jsonObject
+                ?: return null
+
+            val desc = itemStruct["desc"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+            val author = itemStruct["author"]?.jsonObject?.get("uniqueId")?.jsonPrimitive?.contentOrNull.orEmpty()
+            val cover = itemStruct["video"]?.jsonObject?.get("originCover")?.jsonPrimitive?.contentOrNull
+                ?: itemStruct["video"]?.jsonObject?.get("cover")?.jsonPrimitive?.contentOrNull
+                ?: ""
+            val poi = itemStruct["poi"]?.jsonObject
+            val poiName = poi?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+            val poiCity = listOfNotNull(
+                poi?.get("city")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
+                poi?.get("address")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            ).firstOrNull().orEmpty()
+
+            val overlays = mutableListOf<String>()
+            // On-screen creator text stickers burned onto the TikTok video!
+            itemStruct["stickersOnItem"]?.jsonArray?.forEach { st ->
+                st.jsonObject["stickerText"]?.jsonArray?.forEach { lineEl ->
+                    val txt = lineEl.jsonPrimitive.contentOrNull?.trim().orEmpty()
+                    if (txt.length >= 3) overlays.add(txt)
+                }
+            }
+            // TikTok Photo Mode carousel slide titles/captions
+            itemStruct["imagePost"]?.jsonObject?.let { imgPost ->
+                imgPost["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { overlays.add(it) }
+                imgPost["images"]?.jsonArray?.forEach { img ->
+                    img.jsonObject["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { overlays.add(it) }
+                }
+            }
+
+            TikTokHydrationExtract(
+                caption = desc,
+                author = author,
+                coverUrl = cover,
+                poiName = poiName,
+                poiCity = poiCity,
+                overlayTexts = overlays.distinct()
+            )
+        }.getOrNull()
     }
 
     /**
@@ -393,6 +705,49 @@ object SocialMediaService {
                 }.getOrDefault(uri.toString())
             }
         }
+    }
+
+    /**
+     * Copies a user-selected PDF ticket, boarding pass, or image attachment into `filesDir/saved_media/`
+     * and returns `(localFileUri, originalDisplayName, mimeType)`.
+     */
+    suspend fun persistDocumentAttachmentToVault(
+        context: Context,
+        uri: Uri
+    ): Triple<String, String, String>? = withContext(Dispatchers.IO) {
+        runCatching {
+            val cr = context.contentResolver
+            val mime = cr.getType(uri)?.lowercase(Locale.US).orEmpty().ifBlank { "application/pdf" }
+            var displayName = ""
+            cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) displayName = cursor.getString(idx).orEmpty()
+                }
+            }
+            val ext = when {
+                mime.contains("pdf") || displayName.endsWith(".pdf", true) -> "pdf"
+                mime.contains("png") || displayName.endsWith(".png", true) -> "png"
+                mime.contains("webp") || displayName.endsWith(".webp", true) -> "webp"
+                mime.contains("image") -> "jpg"
+                else -> "pdf"
+            }
+            val vaultDir = File(context.filesDir, "saved_media").apply { mkdirs() }
+            val destFile = File(vaultDir, "doc_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.$ext")
+            cr.openInputStream(uri)?.use { input ->
+                destFile.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            }
+            if (!destFile.exists() || destFile.length() == 0L) return@withContext null
+            val cleanTitle = displayName
+                .substringBeforeLast(".")
+                .replace("_", " ")
+                .trim()
+                .ifBlank { if (ext == "pdf") "Attached PDF Ticket" else "Attached Pass" }
+            val resolvedMime = if (ext == "pdf") "application/pdf" else if (mime.startsWith("image/")) mime else "image/jpeg"
+            Triple(Uri.fromFile(destFile).toString(), cleanTitle, resolvedMime)
+        }.getOrNull()
     }
 
     private fun extractFirstUrl(text: String): String? {

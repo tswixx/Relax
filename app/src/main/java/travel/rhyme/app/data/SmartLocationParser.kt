@@ -62,6 +62,9 @@ object SmartLocationParser {
         var analysisText = trimmed
         var explicitLat: Double? = null
         var explicitLng: Double? = null
+        var postThumbUrl = ""
+        var taggedPoiName = ""
+        var taggedPoiCity = ""
 
         if (isUrl) {
             val normalizedUrl = if (trimmed.startsWith("http", true)) trimmed else "https://$trimmed"
@@ -69,9 +72,12 @@ object SmartLocationParser {
             effectiveSourceType = post.sourceType
             effectiveTitle = post.title.ifBlank { "Saved from ${post.sourceType.displayName}" }
             sourceUrl = post.resolvedUrl
-            analysisText = listOf(post.title, post.description).filter { it.isNotBlank() }.joinToString("\n")
+            analysisText = listOf(post.title, post.description).filter { it.isNotBlank() }.distinct().joinToString("\n")
             explicitLat = post.explicitLat
             explicitLng = post.explicitLng
+            postThumbUrl = post.thumbnailUrl
+            taggedPoiName = post.taggedPoiName
+            taggedPoiCity = post.taggedPoiCity
         }
 
         val extracted = LinkedHashMap<String, Spot>()
@@ -91,22 +97,53 @@ object SmartLocationParser {
                 WorldPlacesService.reverseGeocodeSpot(explicitLat, explicitLng)
             }
             extracted[directSpot.name.lowercase(Locale.US)] = directSpot.copy(
+                imageUrl = directSpot.imageUrl.ifBlank { postThumbUrl },
                 sourceType = effectiveSourceType,
                 sourceTitle = effectiveTitle,
                 sourceUrl = sourceUrl
             )
         }
 
-        // 2. Detect geographic city/country anchor from the actual text or hashtags
-        val contextDestination = detectRealGeographicContext(analysisText, geoData)
+        // 2. Detect geographic city/country anchor from the actual text, POI city, or hashtags
+        val contextDestination = detectRealGeographicContext(
+            text = if (taggedPoiCity.isNotBlank()) "$taggedPoiCity\n$analysisText" else analysisText,
+            geoData = geoData
+        )
 
-        // 3. Extract candidate venue/place names from lines, bullets, proper nouns, and hashtags
+        // 2b. If the social post had an explicit tagged POI location (TikTok POI / Instagram Location tag), geocode it first!
+        if (taggedPoiName.isNotBlank()) {
+            val poiQuery = if (taggedPoiCity.isNotBlank() && !taggedPoiName.contains(taggedPoiCity, true)) {
+                "$taggedPoiName $taggedPoiCity"
+            } else if (contextDestination != null && !taggedPoiName.contains(contextDestination.city, true)) {
+                "$taggedPoiName ${contextDestination.city}"
+            } else {
+                taggedPoiName
+            }
+            val poiHit = WorldPlacesService.searchPlacesWorldwide(
+                query = poiQuery,
+                biasLat = contextDestination?.lat,
+                biasLng = contextDestination?.lng,
+                sourceType = effectiveSourceType,
+                sourceTitle = effectiveTitle,
+                limit = 3
+            ).firstOrNull()
+            if (poiHit != null) {
+                extracted[poiHit.name.lowercase(Locale.US)] = poiHit.copy(
+                    imageUrl = poiHit.imageUrl.ifBlank { postThumbUrl },
+                    sourceType = effectiveSourceType,
+                    sourceTitle = effectiveTitle,
+                    sourceUrl = sourceUrl
+                )
+            }
+        }
+
+        // 3. Extract candidate venue/place names from lines, inline lists, lowercase venue phrases, proper nouns, and hashtags
         val candidates = extractPlaceCandidates(analysisText)
         if (candidates.headerTitle != null && !isUrl) {
             effectiveTitle = candidates.headerTitle
         }
 
-        for (candidate in candidates.placeQueries.take(10)) {
+        for (candidate in candidates.placeQueries.take(12)) {
             // Check user's already-saved spots first for exact match
             val localMatch = existingCatalog.firstOrNull {
                 it.name.equals(candidate, true) &&
@@ -147,6 +184,7 @@ object SmartLocationParser {
                 val key = best.name.lowercase(Locale.US)
                 if (key !in extracted) {
                     extracted[key] = best.copy(
+                        imageUrl = best.imageUrl.ifBlank { postThumbUrl },
                         sourceType = effectiveSourceType,
                         sourceTitle = effectiveTitle,
                         sourceUrl = sourceUrl
@@ -200,7 +238,15 @@ object SmartLocationParser {
     )
 
     private fun extractPlaceCandidates(text: String): CandidateParseResult {
-        val rawLines = text.lines()
+            // Split inline numbered lists, emoji pins, and YouTube timestamps into distinct lines first!
+        val normalizedBlock = text
+            .replace(Regex("(?:📍|📌|✦|✨|👉|➡️|•|▪️)\\s*"), "\n📍 ")
+            .replace(Regex("(?<=\\s)(\\d{1,2}[.)])\\s+"), "\n$1 ")
+            .replace(Regex("(?m)^\\s*\\d{1,2}:\\d{2}(?::\\d{2})?\\s*[-–—]?\\s*"), "\n📍 ")
+            .replace(" | ", "\n")
+            .replace(" // ", "\n")
+
+        val rawLines = normalizedBlock.lines()
             .map { it.trim() }
             .filter { it.isNotBlank() }
 
@@ -208,22 +254,21 @@ object SmartLocationParser {
         val queries = LinkedHashSet<String>()
 
         // 1. Explicit pin markers in captions: "📍 Cafe de Flore" or "📍Shibuya Sky, Tokyo"
-        Regex("(?:📍|📌)\\s*([^\\n#|•]{3,55})").findAll(text).forEach { m ->
-            val p = cleanCandidatePhrase(m.groupValues[1])
-            if (p.length >= 3) queries.add(p)
+        Regex("(?:📍|📌)\\s*([^\\n#|•]{3,60})").findAll(normalizedBlock).forEach { m ->
+            val p = cleanCandidatePhrase(m.groupValues[1].replace(Regex("#\\S+"), ""))
+            if (p.length >= 3 && !isGenericStopSentence(p)) queries.add(p)
         }
 
         // 2. Structured bulleted or numbered lines (Notes, IG/TikTok list captions, OCR screenshots)
         rawLines.forEachIndexed { idx, line ->
-            val stripped = line.replace(Regex("^(?:[•\\-*✦→]|\\d+[.)]|Day\\s*\\d+[:\\-]?)\\s*", RegexOption.IGNORE_CASE), "").trim()
+            val stripped = line.replace(Regex("^(?:📍|📌|[•\\-*✦→]|\\d+[.)]|Day\\s*\\d+[:\\-]?)\\s*", RegexOption.IGNORE_CASE), "").trim()
             if (idx == 0 && rawLines.size > 1 &&
                 (stripped.contains("trip", true) || stripped.contains("guide", true) || stripped.contains("list", true) || stripped.contains("places", true) || stripped.contains("itinerary", true))
             ) {
                 header = stripped
                 return@forEachIndexed
             }
-            if (stripped.length in 3..68 && !stripped.startsWith("http", true)) {
-                // Split comma/dash descriptions like "1. Café Central - historic coffeehouse"
+            if (stripped.length in 3..72 && !stripped.startsWith("http", true)) {
                 val venuePart = stripped
                     .substringBefore(" - ")
                     .substringBefore(" – ")
@@ -231,7 +276,7 @@ object SmartLocationParser {
                     .replace(Regex("#\\S+"), "")
                     .trim()
                 val cleaned = cleanCandidatePhrase(venuePart)
-                if (cleaned.length in 3..55 && !isGenericStopSentence(cleaned)) {
+                if (cleaned.length in 3..58 && !isGenericStopSentence(cleaned)) {
                     queries.add(cleaned)
                 }
             }
@@ -243,6 +288,48 @@ object SmartLocationParser {
             val phrase = cleanCandidatePhrase(m.groupValues[1])
             if (phrase.length in 4..50 && !isGenericStopSentence(phrase)) {
                 queries.add(phrase)
+            }
+        }
+
+        // 4. Lowercase/casual social caption patterns: "at <venue>", "called <venue>", or "<name> cafe/ramen/market/temple/beach..."
+        val venueSuffixRegex = Regex(
+            "\\b([a-zA-ZÀ-öø-ÿ0-9'’-]{2,22}(?:\\s+[a-zA-ZÀ-öø-ÿ0-9'’-]{2,22}){0,3}\\s+(?:cafe|café|coffee|bakery|ramen|sushi|bistro|trattoria|osteria|restaurant|market|temple|shrine|palace|museum|gallery|park|garden|gardens|beach|tower|bridge|square|plaza|piazza|cathedral|basilica|castle|viewpoint|lookout|observatory|bar|rooftop|hotel|ryokan))\\b",
+            RegexOption.IGNORE_CASE
+        )
+        venueSuffixRegex.findAll(text).forEach { m ->
+            val phrase = cleanCandidatePhrase(m.groupValues[1])
+            if (phrase.length in 5..52 && !isGenericStopSentence(phrase)) {
+                queries.add(phrase)
+            }
+        }
+
+        val prepRegex = Regex("\\b(?:at|called|visit|visiting)\\s+([A-Za-zÀ-öø-ÿ0-9'’&-]{3,24}(?:\\s+[A-Za-zÀ-öø-ÿ0-9'’&-]{2,24}){0,3})(?=[,.!?;\\n#]|\\s+(?:in|for|and|is|was)\\b|$)", RegexOption.IGNORE_CASE)
+        prepRegex.findAll(text).forEach { m ->
+            val phrase = cleanCandidatePhrase(m.groupValues[1])
+            if (phrase.length in 4..46 && !isGenericStopSentence(phrase)) {
+                queries.add(phrase)
+            }
+        }
+
+        // 5. Landmark & venue hashtags (e.g. #shibuyasky, #cafedeflore, #boroughmarket, #sensoji)
+        val ignoredHashtags = setOf(
+            "fyp", "foryou", "foryoupage", "viral", "trending", "travel", "traveltiktok", "traveltok",
+            "wanderlust", "vacation", "holiday", "explore", "adventure", "foodie", "foodtiktok",
+            "vlog", "travelvlog", "itinerary", "travelguide", "hiddenGem", "hiddengems", "mustvisit",
+            "shorts", "reels", "tiktok", "instagram"
+        )
+        Regex("#([A-Za-z0-9_]{5,30})").findAll(text).forEach { m ->
+            val rawTag = m.groupValues[1]
+            if (rawTag.lowercase(Locale.US) !in ignoredHashtags) {
+                val spaced = rawTag
+                    .replace("_", " ")
+                    .replace(Regex("([a-z])([A-Z])"), "$1 $2")
+                    .replace(Regex("(?i)(cafe|market|temple|shrine|tower|beach|park|palace|museum|sky|bridge|falls|island|square|garden)$"), " $1")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                if (spaced.length >= 5 && !isGenericStopSentence(spaced)) {
+                    queries.add(spaced)
+                }
             }
         }
 
@@ -258,9 +345,11 @@ object SmartLocationParser {
     private fun isGenericStopSentence(s: String): Boolean {
         val lower = s.lowercase(Locale.US)
         val genericExact = setOf(
-            "tiktok", "instagram", "youtube", "google maps", "share", "follow", "subscribe",
-            "part one", "part two", "travel guide", "must visit", "hidden gems", "things to do",
-            "read more", "save this", "link in bio", "for you", "all saved places", "private list"
+            "tiktok", "tiktok make your day", "make your day", "instagram", "youtube", "google maps",
+            "share", "follow", "subscribe", "part one", "part two", "travel guide", "must visit",
+            "hidden gems", "things to do", "read more", "save this", "link in bio", "for you",
+            "all saved places", "private list", "watch till the end", "wait for it", "best places",
+            "my favorite", "day in my life"
         )
         if (lower in genericExact) return true
         if (lower.split(" ").size > 8) return true

@@ -353,6 +353,28 @@ fun AddImportModalSheet(
                     onToggleSpot = { id ->
                         if (id in selectedReviewIds) selectedReviewIds.remove(id) else selectedReviewIds.add(id)
                     },
+                    onAddManualSpotToReview = { extraSpot ->
+                        val tagged = extraSpot.copy(
+                            sourceType = activeSourceType,
+                            sourceTitle = extractedTitle.ifBlank { "Saved from ${activeSourceType.displayName}" }
+                        )
+                        if (extractedSpots.none { it.name.equals(tagged.name, true) && it.city.equals(tagged.city, true) }) {
+                            extractedSpots.add(0, tagged)
+                            selectedReviewIds.add(tagged.id)
+                        }
+                    },
+                    onSaveVaultOnly = {
+                        onSaveExtractedSpots(
+                            emptyList(),
+                            null,
+                            null,
+                            extractedTitle.ifBlank { "Saved ${activeSourceType.displayName}" },
+                            activeSourceType,
+                            lastRawInput,
+                            persistedVaultUris.toList()
+                        )
+                        onDismiss()
+                    },
                     onBack = { mode = ImportFlowMode.MENU },
                     onClose = onDismiss,
                     onSaveToList = { chosenListId, newListName ->
@@ -1146,6 +1168,8 @@ private fun ImportedReviewStep(
     selectedIds: List<String>,
     lists: List<SpotList>,
     onToggleSpot: (String) -> Unit,
+    onAddManualSpotToReview: (Spot) -> Unit,
+    onSaveVaultOnly: () -> Unit,
     onBack: () -> Unit,
     onClose: () -> Unit,
     onSaveToList: (String?, String?) -> Unit,
@@ -1153,6 +1177,30 @@ private fun ImportedReviewStep(
 ) {
     var viewTab by remember { mutableStateOf("Spots") }
     var showTargetListSheet by remember { mutableStateOf(false) }
+    var extraSearchQuery by remember { mutableStateOf("") }
+    var extraSearchResults by remember { mutableStateOf<List<Spot>>(emptyList()) }
+    var isSearchingExtra by remember { mutableStateOf(false) }
+
+    LaunchedEffect(extraSearchQuery) {
+        val q = extraSearchQuery.trim()
+        if (q.length < 2) {
+            extraSearchResults = emptyList()
+            isSearchingExtra = false
+        } else {
+            isSearchingExtra = true
+            delay(260)
+            val anchor = spots.firstOrNull()
+            extraSearchResults = WorldPlacesService.searchPlacesWorldwide(
+                query = q,
+                biasLat = anchor?.lat,
+                biasLng = anchor?.lng,
+                sourceType = sourceType,
+                sourceTitle = title,
+                limit = 5
+            )
+            isSearchingExtra = false
+        }
+    }
 
     val selectedSpotsForPreview = remember(spots, selectedIds.toList()) {
         spots.filter { it.id in selectedIds }
@@ -1185,6 +1233,66 @@ private fun ImportedReviewStep(
             }
         }
 
+        // Quick search box to add any place spoken aloud in the video or missing from the caption
+        OutlinedTextField(
+            value = extraSearchQuery,
+            onValueChange = { extraSearchQuery = it },
+            placeholder = {
+                Text(
+                    if (spots.isEmpty()) "Search place shown in video (e.g. Shibuya Sky)..."
+                    else "Add another place from this video..."
+                )
+            },
+            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = RhymeColors.RhymeBlue) },
+            trailingIcon = {
+                if (extraSearchQuery.isNotBlank()) {
+                    IconButton(onClick = { extraSearchQuery = "" }) {
+                        Icon(Icons.Rounded.Clear, contentDescription = "Clear", modifier = Modifier.size(18.dp))
+                    }
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        if (isSearchingExtra) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = RhymeColors.RhymeBlue)
+        } else if (extraSearchResults.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(RhymeColors.SurfaceElevated)
+                    .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(16.dp))
+                    .padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                extraSearchResults.forEach { candidate ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .bouncyClickable(haptic = true) {
+                                onAddManualSpotToReview(candidate)
+                                extraSearchQuery = ""
+                                extraSearchResults = emptyList()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Rounded.AddLocationAlt, contentDescription = null, tint = RhymeColors.RhymeBlue, modifier = Modifier.size(20.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(candidate.name, style = MaterialTheme.typography.titleSmall, color = RhymeColors.InkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${candidate.city}, ${candidate.country}", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary, maxLines = 1)
+                        }
+                        Text("Add", style = MaterialTheme.typography.labelMedium, color = RhymeColors.RhymeBlue, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
         if (spots.isEmpty()) {
             Column(
                 modifier = Modifier
@@ -1196,14 +1304,23 @@ private fun ImportedReviewStep(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(painter = painterResource(R.drawable.ic_location_scan), contentDescription = null, tint = RhymeColors.RhymeBlue, modifier = Modifier.size(28.dp))
-                Text("No specific venues detected", style = MaterialTheme.typography.titleMedium, color = RhymeColors.InkPrimary)
+                Text("No written venues in post caption", style = MaterialTheme.typography.titleMedium, color = RhymeColors.InkPrimary)
                 Text(
-                    "Try adding the city or place names in the caption or notes box so Relax can geocode them accurately.",
+                    "If the creator only spoke the place names in audio, search & add them in the box above—or save this post straight to your Trip Vault.",
                     style = MaterialTheme.typography.bodySmall,
                     color = RhymeColors.InkSecondary
                 )
-                OutlinedButton(onClick = onBack, shape = RoundedCornerShape(16.dp)) {
-                    Text("Edit Input")
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(onClick = onBack, shape = RoundedCornerShape(16.dp)) {
+                        Text("Edit Input")
+                    }
+                    Button(
+                        onClick = onSaveVaultOnly,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = RhymeColors.RhymeBlue)
+                    ) {
+                        Text("Save to Trip Vault", color = Color.White)
+                    }
                 }
             }
             return

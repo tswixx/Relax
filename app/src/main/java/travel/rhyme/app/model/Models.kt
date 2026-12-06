@@ -286,6 +286,45 @@ data class TripChecklistItem(
     val isChecked: Boolean = false
 )
 
+@Serializable
+enum class ExpenseCategory(val label: String) {
+    FLIGHTS("Flights"),
+    LODGING("Stay"),
+    FOOD("Food & Cafés"),
+    TRANSPORT("Transit"),
+    ACTIVITIES("Tickets & Sights"),
+    SHOPPING("Shopping"),
+    OTHER("Other")
+}
+
+@Serializable
+data class TripExpense(
+    val id: String,
+    val title: String,
+    val amount: Double,
+    val category: ExpenseCategory = ExpenseCategory.FOOD,
+    val note: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+enum class TripAttachmentKind(val label: String) {
+    BOARDING_PASS("Boarding Pass"),
+    HOTEL_VOUCHER("Hotel Confirmation"),
+    TICKET_PDF("Ticket / PDF"),
+    IMAGE("Photo / QR")
+}
+
+@Serializable
+data class TripAttachment(
+    val id: String,
+    val title: String,
+    val kind: TripAttachmentKind = TripAttachmentKind.TICKET_PDF,
+    val localUriString: String,
+    val mimeType: String = "application/pdf",
+    val addedAt: Long = System.currentTimeMillis()
+)
+
 enum class TripPhase {
     UPCOMING,
     ON_TRIP,
@@ -323,6 +362,10 @@ data class Trip(
     val unplannedSpotIds: List<String> = emptyList(),
     val lodgings: List<TripLodging> = emptyList(),
     val checklist: List<TripChecklistItem> = emptyList(),
+    val budgetLimit: Double = 0.0,
+    val budgetCurrency: String = "$",
+    val expenses: List<TripExpense> = emptyList(),
+    val attachments: List<TripAttachment> = emptyList(),
     val collaborators: List<Collaborator> = emptyList(),
     val inviteCode: String = "",
     val interests: List<String> = emptyList(),

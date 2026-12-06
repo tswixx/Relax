@@ -56,13 +56,13 @@
 
         <!-- Dynamic Theme-Matched Launcher Icon Aliases -->
         <activity-alias
-            android:name=".LauncherSky"
+            android:name="travel.rhyme.app.LauncherSky"
             android:enabled="true"
             android:exported="true"
             android:icon="@mipmap/ic_launcher"
             android:label="@string/app_name"
             android:roundIcon="@mipmap/ic_launcher_round"
-            android:targetActivity=".MainActivity">
+            android:targetActivity="travel.rhyme.app.MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -70,13 +70,13 @@
         </activity-alias>
 
         <activity-alias
-            android:name=".LauncherMidnight"
+            android:name="travel.rhyme.app.LauncherMidnight"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_midnight"
             android:label="@string/app_name"
             android:roundIcon="@mipmap/ic_launcher_midnight_round"
-            android:targetActivity=".MainActivity">
+            android:targetActivity="travel.rhyme.app.MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -84,13 +84,13 @@
         </activity-alias>
 
         <activity-alias
-            android:name=".LauncherAmalfi"
+            android:name="travel.rhyme.app.LauncherAmalfi"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_amalfi"
             android:label="@string/app_name"
             android:roundIcon="@mipmap/ic_launcher_amalfi_round"
-            android:targetActivity=".MainActivity">
+            android:targetActivity="travel.rhyme.app.MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -98,13 +98,13 @@
         </activity-alias>
 
         <activity-alias
-            android:name=".LauncherMatcha"
+            android:name="travel.rhyme.app.LauncherMatcha"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_matcha"
             android:label="@string/app_name"
             android:roundIcon="@mipmap/ic_launcher_matcha_round"
-            android:targetActivity=".MainActivity">
+            android:targetActivity="travel.rhyme.app.MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -112,13 +112,13 @@
         </activity-alias>
 
         <activity-alias
-            android:name=".LauncherCobalt"
+            android:name="travel.rhyme.app.LauncherCobalt"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_cobalt"
             android:label="@string/app_name"
             android:roundIcon="@mipmap/ic_launcher_cobalt_round"
-            android:targetActivity=".MainActivity">
+            android:targetActivity="travel.rhyme.app.MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -126,13 +126,13 @@
         </activity-alias>
 
         <activity-alias
-            android:name=".LauncherTokyo"
+            android:name="travel.rhyme.app.LauncherTokyo"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_tokyo"
             android:label="@string/app_name"
             android:roundIcon="@mipmap/ic_launcher_tokyo_round"
-            android:targetActivity=".MainActivity">
+            android:targetActivity="travel.rhyme.app.MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -140,18 +140,29 @@
         </activity-alias>
 
         <activity-alias
-            android:name=".LauncherNordic"
+            android:name="travel.rhyme.app.LauncherNordic"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_nordic"
             android:label="@string/app_name"
             android:roundIcon="@mipmap/ic_launcher_nordic_round"
-            android:targetActivity=".MainActivity">
+            android:targetActivity="travel.rhyme.app.MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
+
+        <!-- Secure FileProvider for opening attached Trip PDFs, Boarding Passes & Tickets -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/relax_file_paths" />
+        </provider>
 
         <!-- Home Screen Countdown Widget: Days Until Trip & Days Until Going Home -->
         <receiver
@@ -160,6 +171,7 @@
             android:label="Relax Trip Countdown">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="travel.rhyme.app.widget.NEXT_TRIP" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"

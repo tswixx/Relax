@@ -18,8 +18,10 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:ellipsize="end"
             android:fontFamily="sans-serif-black"
             android:letterSpacing="0.04"
+            android:maxLines="1"
             android:text="RELAX · TRIP COUNTDOWN"
             android:textColor="#38BDF8"
             android:textSize="11sp"
@@ -33,6 +35,20 @@
             android:text="Upcoming"
             android:textColor="#B3FFFFFF"
             android:textSize="11sp" />
+
+        <TextView
+            android:id="@+id/widget_next_trip_btn"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:fontFamily="sans-serif-black"
+            android:paddingHorizontal="6dp"
+            android:paddingVertical="2dp"
+            android:text="↻"
+            android:textColor="#38BDF8"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
     </LinearLayout>
 
     <TextView

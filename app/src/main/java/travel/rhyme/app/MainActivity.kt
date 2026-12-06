@@ -127,9 +127,16 @@ class MainActivity : ComponentActivity() {
             }
             Intent.ACTION_VIEW -> {
                 val uri = intent.data
-                val codeParam = uri?.getQueryParameter("code") ?: uri?.toString()
-                if (!codeParam.isNullOrBlank()) {
-                    viewModel.handleIncomingDeepLinkCode(codeParam)
+                if (uri?.scheme == "relax" && uri.host == "trip") {
+                    val tripId = uri.getQueryParameter("id")
+                    if (!tripId.isNullOrBlank()) {
+                        viewModel.handleIncomingOpenTripFromWidget(tripId)
+                    }
+                } else {
+                    val codeParam = uri?.getQueryParameter("code") ?: uri?.toString()
+                    if (!codeParam.isNullOrBlank()) {
+                        viewModel.handleIncomingDeepLinkCode(codeParam)
+                    }
                 }
             }
         }
@@ -177,7 +184,7 @@ fun RhymeAppRoot(viewModel: RhymeViewModel) {
                     initialHandle = state.profile.handle,
                     initialHomeCity = state.profile.homeCity,
                     activeTheme = state.profile.themePreset,
-                    onSelectTheme = { viewModel.setThemePreset(it) },
+                    onSelectTheme = { viewModel.setThemePreset(it, applyLauncherIconNow = false) },
                     onLogin = { name, handle, homeCity -> viewModel.loginSimple(name, handle, homeCity) },
                     onImportBackupUri = { uri -> viewModel.importBackupFromUri(uri) },
                     onImportBackupRawJson = { raw -> viewModel.importBackupFromRawJson(raw) },
@@ -237,6 +244,11 @@ fun RhymeAppRoot(viewModel: RhymeViewModel) {
                     },
                     onToggleChecklist = { itemId -> viewModel.toggleTripChecklistItem(activeTrip.id, itemId) },
                     onAddChecklist = { text -> viewModel.addTripChecklistItem(activeTrip.id, text) },
+                    onUpdateBudget = { limit, currency -> viewModel.updateTripBudget(activeTrip.id, limit, currency) },
+                    onAddExpense = { title, amount, cat, note -> viewModel.addTripExpense(activeTrip.id, title, amount, cat, note) },
+                    onDeleteExpense = { expId -> viewModel.deleteTripExpense(activeTrip.id, expId) },
+                    onAttachDocument = { uri, title, kind -> viewModel.attachTripDocument(activeTrip.id, uri, title, kind) },
+                    onDeleteAttachment = { attId -> viewModel.deleteTripAttachment(activeTrip.id, attId) },
                     onReorderStops = { dayNum, orderedIds -> viewModel.reorderOrMoveTripStops(activeTrip.id, dayNum, orderedIds) },
                     onMoveStopsToDay = { fromD, toD, ids -> viewModel.moveStopsToDay(activeTrip.id, fromD, toD, ids) },
                     onDeleteStopsFromDay = { dNum, ids -> viewModel.deleteStopsFromDay(activeTrip.id, dNum, ids) },

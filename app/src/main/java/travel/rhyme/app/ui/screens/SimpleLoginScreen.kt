@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -49,9 +50,9 @@ fun SimpleLoginScreen(
     onViewOnboarding: () -> Unit
 ) {
     val context = LocalContext.current
-    var displayName by remember(initialName) { mutableStateOf(initialName) }
-    var handle by remember(initialHandle) { mutableStateOf(initialHandle) }
-    var homeCity by remember(initialHomeCity) { mutableStateOf(initialHomeCity) }
+    var displayName by rememberSaveable(initialName) { mutableStateOf(initialName) }
+    var handle by rememberSaveable(initialHandle) { mutableStateOf(initialHandle) }
+    var homeCity by rememberSaveable(initialHomeCity) { mutableStateOf(initialHomeCity) }
     var showPasteJsonDialog by remember { mutableStateOf(false) }
     var pastedJson by remember { mutableStateOf("") }
 

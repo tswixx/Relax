@@ -33,7 +33,7 @@ object ShareCodeCodec {
         val bundle = ShareableTripBundle(
             version = 1,
             sharedBy = sharedBy.ifBlank { "Relax Traveller" },
-            trip = trip.copy(inviteCode = ""),
+            trip = trip.copy(inviteCode = "", attachments = emptyList()),
             spots = tripSpots
         )
         val rawBytes = json.encodeToString(bundle).toByteArray(Charsets.UTF_8)

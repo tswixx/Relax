@@ -5,6 +5,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -13,6 +15,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
@@ -28,15 +31,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.Locale
 import travel.rhyme.app.R
 import travel.rhyme.app.data.DestinationIntel
+import travel.rhyme.app.data.OfflineMapManager
 import travel.rhyme.app.data.SmartLocationParser
 import travel.rhyme.app.data.WorldPlacesService
 import travel.rhyme.app.model.*
@@ -62,6 +69,11 @@ fun TripDetailScreen(
     onUpdateStopDuration: (Int, String, Int) -> Unit,
     onToggleChecklist: (String) -> Unit,
     onAddChecklist: (String) -> Unit,
+    onUpdateBudget: (Double, String) -> Unit = { _, _ -> },
+    onAddExpense: (String, Double, ExpenseCategory, String) -> Unit = { _, _, _, _ -> },
+    onDeleteExpense: (String) -> Unit = {},
+    onAttachDocument: (Uri, String, TripAttachmentKind) -> Unit = { _, _, _ -> },
+    onDeleteAttachment: (String) -> Unit = {},
     onReorderStops: (Int, List<String>) -> Unit,
     onMoveStopsToDay: (Int, Int, Set<String>) -> Unit,
     onDeleteStopsFromDay: (Int, Set<String>) -> Unit,
@@ -88,6 +100,15 @@ fun TripDetailScreen(
     var showMoveDayPicker by remember { mutableStateOf(false) }
 
     var destinationIntel by remember(trip.id) { mutableStateOf<DestinationIntel?>(null) }
+    var isOfflineMapSaved by remember(trip.id) { mutableStateOf(false) }
+    var isOfflineDownloading by remember(trip.id) { mutableStateOf(false) }
+    var offlineProgressPct by remember(trip.id) { mutableIntStateOf(0) }
+
+    LaunchedEffect(trip.id) {
+        OfflineMapManager.checkTripOfflineSaved(context, trip.id) { exists ->
+            isOfflineMapSaved = exists
+        }
+    }
 
     LaunchedEffect(trip.days.size) {
         if (selectedTab >= 1 && trip.days.none { it.dayNumber == selectedTab }) {
@@ -185,6 +206,66 @@ fun TripDetailScreen(
                         Icon(Icons.Rounded.Check, contentDescription = "Done", tint = Color.White)
                     }
                 } else {
+                    // Offline Map Quick-Cache Pill
+                    Row(
+                        modifier = Modifier
+                            .shadow(8.dp, RoundedCornerShape(20.dp))
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(if (isOfflineMapSaved) RhymeColors.SuccessGreenBg else RhymeColors.SurfaceWhite)
+                            .bouncyClickable(haptic = true) {
+                                if (isOfflineDownloading) return@bouncyClickable
+                                if (isOfflineMapSaved) {
+                                    OfflineMapManager.deleteTripOfflineMap(context, trip.id) {
+                                        isOfflineMapSaved = false
+                                        onShowToast("Removed cached offline map")
+                                    }
+                                } else {
+                                    isOfflineDownloading = true
+                                    offlineProgressPct = 2
+                                    OfflineMapManager.downloadTripOfflineMap(
+                                        context = context,
+                                        trip = trip,
+                                        spots = mapSpots,
+                                        mapStyle = mapStyle,
+                                        isDarkTheme = RhymeColors.isDark,
+                                        onProgress = { pct -> offlineProgressPct = pct },
+                                        onComplete = {
+                                            isOfflineDownloading = false
+                                            isOfflineMapSaved = true
+                                            onShowToast("Offline vector map saved for ${trip.destination}!")
+                                        },
+                                        onFailure = { err ->
+                                            isOfflineDownloading = false
+                                            onShowToast(err)
+                                        }
+                                    )
+                                }
+                            }
+                            .padding(horizontal = 11.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = when {
+                                isOfflineDownloading -> Icons.Rounded.Downloading
+                                isOfflineMapSaved -> Icons.Rounded.OfflinePin
+                                else -> Icons.Rounded.CloudDownload
+                            },
+                            contentDescription = "Offline Map",
+                            tint = if (isOfflineMapSaved) RhymeColors.SuccessGreen else RhymeColors.RhymeBlue,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = when {
+                                isOfflineDownloading -> "${offlineProgressPct}%"
+                                isOfflineMapSaved -> "Offline"
+                                else -> "Save Map"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isOfflineMapSaved) RhymeColors.SuccessGreen else RhymeColors.InkPrimary
+                        )
+                    }
+
                     IconButton(
                         onClick = { showInviteSheet = true },
                         modifier = Modifier
@@ -294,6 +375,16 @@ fun TripDetailScreen(
                     }
                 }
                 item {
+                    val budgetBadge = if (trip.expenses.isNotEmpty() || trip.attachments.isNotEmpty()) {
+                        "Budget & Passes (${trip.expenses.size + trip.attachments.size})"
+                    } else {
+                        "Budget & Passes"
+                    }
+                    TripSubTabPill(budgetBadge, R.drawable.ic_flight_plane, selectedTab == -3) {
+                        selectedTab = -3; isReorderMode = false
+                    }
+                }
+                item {
                     TripSubTabPill("Checklist (${trip.checklist.count { it.isChecked }}/${trip.checklist.size})", R.drawable.ic_bullet_list, selectedTab == -2) {
                         selectedTab = -2; isReorderMode = false
                     }
@@ -332,9 +423,22 @@ fun TripDetailScreen(
                         spotMap = spotMap,
                         useMetricUnits = useMetricUnits,
                         useCelsius = useCelsius,
+                        isOfflineSaved = isOfflineMapSaved,
+                        isOfflineDownloading = isOfflineDownloading,
+                        offlineProgressPct = offlineProgressPct,
+                        onOpenBudgetAndPasses = { selectedTab = -3 },
                         onSelectDay = { selectedTab = it },
                         onEditDatesClick = { showEditDatesSheet = true },
                         onAddSpotsClick = { showAddSpotsSheet = true }
+                    )
+                    selectedTab == -3 -> TripBudgetAndPassesTabContent(
+                        trip = trip,
+                        onUpdateBudget = onUpdateBudget,
+                        onAddExpense = onAddExpense,
+                        onDeleteExpense = onDeleteExpense,
+                        onAttachDocument = onAttachDocument,
+                        onDeleteAttachment = onDeleteAttachment,
+                        onShowToast = onShowToast
                     )
                     selectedTab == -2 -> TripChecklistTabContent(
                         checklist = trip.checklist,
@@ -987,6 +1091,10 @@ private fun TripOverviewTabContent(
     spotMap: Map<String, Spot>,
     useMetricUnits: Boolean,
     useCelsius: Boolean,
+    isOfflineSaved: Boolean = false,
+    isOfflineDownloading: Boolean = false,
+    offlineProgressPct: Int = 0,
+    onOpenBudgetAndPasses: () -> Unit = {},
     onSelectDay: (Int) -> Unit,
     onEditDatesClick: () -> Unit,
     onAddSpotsClick: () -> Unit
@@ -995,6 +1103,54 @@ private fun TripOverviewTabContent(
         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 92.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // Budget, Passes & Offline Map Status Row
+        item {
+            val totalSpent = trip.expenses.sumOf { it.amount }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(RhymeColors.SurfaceElevated)
+                    .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(20.dp))
+                    .bouncyClickable(haptic = true, onClick = onOpenBudgetAndPasses)
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(RhymeColors.RhymeBlueSoft),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.AccountBalanceWallet, contentDescription = null, tint = RhymeColors.RhymeBlue, modifier = Modifier.size(20.dp))
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    val budgetLabel = if (trip.budgetLimit > 0.0) {
+                        "${trip.budgetCurrency}${String.format(Locale.US, "%.0f", totalSpent)} / ${trip.budgetCurrency}${String.format(Locale.US, "%.0f", trip.budgetLimit)} budget"
+                    } else if (totalSpent > 0.0) {
+                        "${trip.budgetCurrency}${String.format(Locale.US, "%.0f", totalSpent)} spent"
+                    } else {
+                        "Budget & Boarding Passes"
+                    }
+                    Text(budgetLabel, style = MaterialTheme.typography.titleSmall, color = RhymeColors.InkPrimary)
+                    val passSummary = buildString {
+                        append("${trip.attachments.size} pass/ticket(s)")
+                        append("  •  ")
+                        append(
+                            when {
+                                isOfflineDownloading -> "Map caching ${offlineProgressPct}%"
+                                isOfflineSaved -> "Offline map ready"
+                                else -> "Tap 'Save Map' above for offline"
+                            }
+                        )
+                    }
+                    Text(passSummary, style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)
+                }
+                Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = RhymeColors.InkTertiary)
+            }
+        }
         // Live Weather & Local Travel Essentials Card
         if (intel != null) {
             item {
@@ -1543,5 +1699,449 @@ private fun TripDayTimelineContent(
                 Text("+ Search & Add Places to Day ${day.dayNumber}")
             }
         }
+    }
+}
+
+@Composable
+private fun TripBudgetAndPassesTabContent(
+    trip: Trip,
+    onUpdateBudget: (Double, String) -> Unit,
+    onAddExpense: (String, Double, ExpenseCategory, String) -> Unit,
+    onDeleteExpense: (String) -> Unit,
+    onAttachDocument: (Uri, String, TripAttachmentKind) -> Unit,
+    onDeleteAttachment: (String) -> Unit,
+    onShowToast: (String) -> Unit
+) {
+    val context = LocalContext.current
+    var showBudgetDialog by remember { mutableStateOf(false) }
+    var showAddExpenseDialog by remember { mutableStateOf(false) }
+    var pendingAttachKind by remember { mutableStateOf(TripAttachmentKind.BOARDING_PASS) }
+    var pendingAttachTitle by remember { mutableStateOf("") }
+    var showAttachPrompt by remember { mutableStateOf(false) }
+
+    val documentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            onAttachDocument(uri, pendingAttachTitle, pendingAttachKind)
+            pendingAttachTitle = ""
+        }
+    }
+
+    val totalSpent = remember(trip.expenses) { trip.expenses.sumOf { it.amount } }
+    val categoryTotals = remember(trip.expenses) {
+        trip.expenses.groupBy { it.category }.mapValues { (_, list) -> list.sumOf { it.amount } }
+    }
+
+    LazyColumn(
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        // 1. Trip Budget Card
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(RhymeColors.SurfaceElevated)
+                    .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(22.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text("Trip Budget & Spending", style = MaterialTheme.typography.titleMedium, color = RhymeColors.InkPrimary)
+                        val sub = if (trip.budgetLimit > 0.0) {
+                            val remaining = trip.budgetLimit - totalSpent
+                            if (remaining >= 0) "${trip.budgetCurrency}${String.format(Locale.US, "%.2f", remaining)} remaining"
+                            else "${trip.budgetCurrency}${String.format(Locale.US, "%.2f", -remaining)} over budget"
+                        } else {
+                            "Tap 'Set Budget' to track against a target"
+                        }
+                        Text(sub, style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)
+                    }
+                    OutlinedButton(
+                        onClick = { showBudgetDialog = true },
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text(if (trip.budgetLimit > 0.0) "Edit Budget" else "Set Budget")
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "${trip.budgetCurrency}${String.format(Locale.US, "%.2f", totalSpent)}",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = RhymeColors.InkPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (trip.budgetLimit > 0.0) {
+                        Text(
+                            text = "of ${trip.budgetCurrency}${String.format(Locale.US, "%.0f", trip.budgetLimit)}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = RhymeColors.InkSecondary,
+                            modifier = Modifier.padding(bottom = 4.dp)
+                        )
+                    }
+                }
+
+                if (trip.budgetLimit > 0.0) {
+                    val ratio = (totalSpent / trip.budgetLimit).toFloat().coerceIn(0f, 1f)
+                    val barColor = when {
+                        totalSpent > trip.budgetLimit -> RhymeColors.DangerRed
+                        ratio > 0.85f -> RhymeColors.WarmNoteAccent
+                        else -> RhymeColors.SuccessGreen
+                    }
+                    LinearProgressIndicator(
+                        progress = { ratio },
+                        color = barColor,
+                        trackColor = RhymeColors.BorderSubtle,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(CircleShape)
+                    )
+                }
+
+                if (categoryTotals.isNotEmpty()) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(categoryTotals.entries.toList()) { (cat, amt) ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(RhymeColors.SurfaceWhite)
+                                    .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(12.dp))
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = "${cat.label}: ${trip.budgetCurrency}${String.format(Locale.US, "%.0f", amt)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = RhymeColors.InkPrimary
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Button(
+                    onClick = { showAddExpenseDialog = true },
+                    shape = RoundedCornerShape(18.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = RhymeColors.RhymeBlue),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Log Expense", color = Color.White)
+                }
+            }
+        }
+
+        // Expense Items List
+        if (trip.expenses.isNotEmpty()) {
+            item {
+                Text("Logged Expenses (${trip.expenses.size})", style = MaterialTheme.typography.titleSmall, color = RhymeColors.InkPrimary)
+            }
+            items(trip.expenses, key = { it.id }) { exp ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(RhymeColors.SurfaceElevated)
+                        .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(16.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(exp.title, style = MaterialTheme.typography.titleSmall, color = RhymeColors.InkPrimary)
+                        val detail = listOfNotNull(
+                            exp.category.label,
+                            exp.note.takeIf { it.isNotBlank() }
+                        ).joinToString(" · ")
+                        Text(detail, style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)
+                    }
+                    Text(
+                        text = "${trip.budgetCurrency}${String.format(Locale.US, "%.2f", exp.amount)}",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = RhymeColors.InkPrimary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    IconButton(onClick = { onDeleteExpense(exp.id) }, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Delete", tint = RhymeColors.InkTertiary, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+        }
+
+        // 2. Boarding Passes, PDFs & Ticket Attachments Card
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(RhymeColors.SurfaceElevated)
+                    .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(22.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Boarding Passes & Tickets", style = MaterialTheme.typography.titleMedium, color = RhymeColors.InkPrimary)
+                        Text(
+                            "Attach flight boarding passes, hotel confirmation PDFs, or QR tickets for offline access.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RhymeColors.InkSecondary
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = { showAttachPrompt = true },
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.AttachFile, contentDescription = null, tint = RhymeColors.RhymeBlue, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Attach PDF, Boarding Pass or QR Image")
+                }
+
+                if (trip.attachments.isEmpty()) {
+                    Text(
+                        "No tickets attached yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RhymeColors.InkTertiary
+                    )
+                } else {
+                    trip.attachments.forEach { att ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(RhymeColors.SurfaceWhite)
+                                .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(16.dp))
+                                .bouncyClickable(haptic = true) {
+                                    openPersistedTripAttachment(context, att, onShowToast)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(RhymeColors.RhymeBlueSoft),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = when (att.kind) {
+                                        TripAttachmentKind.BOARDING_PASS -> Icons.Rounded.FlightTakeoff
+                                        TripAttachmentKind.HOTEL_VOUCHER -> Icons.Rounded.Hotel
+                                        TripAttachmentKind.IMAGE -> Icons.Rounded.QrCode2
+                                        TripAttachmentKind.TICKET_PDF -> Icons.Rounded.PictureAsPdf
+                                    },
+                                    contentDescription = null,
+                                    tint = RhymeColors.RhymeBlue,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(att.title, style = MaterialTheme.typography.titleSmall, color = RhymeColors.InkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${att.kind.label} · Tap to open offline", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)
+                            }
+                            IconButton(onClick = { onDeleteAttachment(att.id) }, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove", tint = RhymeColors.InkTertiary, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showBudgetDialog) {
+        var amountInput by remember { mutableStateOf(if (trip.budgetLimit > 0) String.format(Locale.US, "%.0f", trip.budgetLimit) else "") }
+        var currencyInput by remember { mutableStateOf(trip.budgetCurrency) }
+        val currencies = listOf("$", "€", "£", "¥", "A$", "C$")
+
+        AlertDialog(
+            onDismissRequest = { showBudgetDialog = false },
+            title = { Text("Set Trip Budget") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(currencies) { cur ->
+                            FilterChip(
+                                selected = currencyInput == cur,
+                                onClick = { currencyInput = cur },
+                                label = { Text(cur) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = amountInput,
+                        onValueChange = { amountInput = it },
+                        label = { Text("Total Budget ($currencyInput)") },
+                        placeholder = { Text("e.g. 1500") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val parsed = amountInput.replace(",", "").toDoubleOrNull() ?: 0.0
+                    onUpdateBudget(parsed, currencyInput)
+                    showBudgetDialog = false
+                }) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBudgetDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showAddExpenseDialog) {
+        var titleInput by remember { mutableStateOf("") }
+        var amountInput by remember { mutableStateOf("") }
+        var noteInput by remember { mutableStateOf("") }
+        var category by remember { mutableStateOf(ExpenseCategory.FOOD) }
+
+        AlertDialog(
+            onDismissRequest = { showAddExpenseDialog = false },
+            title = { Text("Log Trip Expense") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = titleInput,
+                        onValueChange = { titleInput = it },
+                        label = { Text("What did you pay for?") },
+                        placeholder = { Text("e.g. Shinkansen ticket, Dinner...") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    OutlinedTextField(
+                        value = amountInput,
+                        onValueChange = { amountInput = it },
+                        label = { Text("Amount (${trip.budgetCurrency})") },
+                        placeholder = { Text("e.g. 42.50") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(ExpenseCategory.entries) { cat ->
+                            FilterChip(
+                                selected = category == cat,
+                                onClick = { category = cat },
+                                label = { Text(cat.label) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = noteInput,
+                        onValueChange = { noteInput = it },
+                        label = { Text("Optional Note") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = titleInput.isNotBlank() && (amountInput.replace(",", "").toDoubleOrNull() ?: 0.0) > 0.0,
+                    onClick = {
+                        val amt = amountInput.replace(",", "").toDoubleOrNull() ?: return@TextButton
+                        onAddExpense(titleInput, amt, category, noteInput)
+                        showAddExpenseDialog = false
+                    }
+                ) {
+                    Text("Add")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddExpenseDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showAttachPrompt) {
+        AlertDialog(
+            onDismissRequest = { showAttachPrompt = false },
+            title = { Text("Attach Pass or Ticket") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = pendingAttachTitle,
+                        onValueChange = { pendingAttachTitle = it },
+                        label = { Text("Document Label (optional)") },
+                        placeholder = { Text("e.g. JL44 Boarding Pass, Hotel Voucher") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(TripAttachmentKind.entries) { k ->
+                            FilterChip(
+                                selected = pendingAttachKind == k,
+                                onClick = { pendingAttachKind = k },
+                                label = { Text(k.label) }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showAttachPrompt = false
+                        documentLauncher.launch(arrayOf("application/pdf", "image/*"))
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = RhymeColors.RhymeBlue)
+                ) {
+                    Text("Choose File", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAttachPrompt = false }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+private fun openPersistedTripAttachment(
+    context: Context,
+    att: TripAttachment,
+    onShowToast: (String) -> Unit
+) {
+    runCatching {
+        val parsed = Uri.parse(att.localUriString)
+        val contentUri = if (parsed.scheme == "file" && !parsed.path.isNullOrBlank()) {
+            FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                File(parsed.path!!)
+            )
+        } else {
+            parsed
+        }
+        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(contentUri, att.mimeType)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(Intent.createChooser(viewIntent, att.title))
+    }.onFailure {
+        onShowToast("No PDF or image viewer installed to open ${att.title}")
     }
 }

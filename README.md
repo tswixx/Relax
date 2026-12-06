@@ -21,9 +21,11 @@
 - **Relax AI Trip Assistant & Smart Route Uncrossing**:
   - Check live 5-day destination forecasts and local travel essentials (currency, plugs, tipping), discover nearby spots, generate packing checklists, adjust morning start times, and automatically uncross zig-zagging walking routes.
 - **Live Trip & Going-Home Countdowns**:
-  - Track **days until departure** and **days until going home** across three switchable card styles (**Dual Horizon**, **Boarding Pass**, and **Minimal Ring Dial**) plus an installable **Home Screen Countdown Widget**.
-- **60fps Vector HD World Map & Interactive 3D Travel Globe**:
-  - Switch between 5 crisp map layers (**Liberty Vector HD** with 3D buildings, **Minimal Light**, **Night Dark**, **Topographic HD**, and **Satellite HD**), plus an interactive 3D Passport Globe with flight arcs and UV passport stamps.
+  - Track **days until departure** and **days until going home** across three switchable card styles (**Dual Horizon**, **Boarding Pass**, and **Minimal Ring Dial**) plus a theme-adaptive **Home Screen Countdown Widget** that cycles across trips and opens directly into the displayed trip on tap.
+- **Offline Vector HD Maps & Interactive 3D Travel Globe**:
+  - Switch between 5 crisp map layers (**Liberty Vector HD** with 3D buildings, **Minimal Light**, **Night Dark**, **Topographic HD**, and **Satellite HD**), download entire trip regions for **100% offline flight and no-roaming navigation**, and spin an interactive 3D Passport Globe with flight arcs and UV passport stamps.
+- **Trip Budget Tracker & Boarding Pass / PDF Ticket Vault**:
+  - Set a trip budget in your preferred currency, log expenses by category with live spending progress, and attach **PDF boarding passes, hotel confirmations, and QR tickets** directly to any trip for instant offline viewing.
 - **7 Curated Themes & Dynamic Theme-Matched App Icon**:
   - Personalize Relax with 7 light and OLED dark palettes (**Relax Sky**, **Midnight Dark**, **Amalfi Terracotta**, **Kyoto Matcha**, **Santorini Cobalt**, **Tokyo Sunset**, and **Nordic Minimal**)—and watch your **Home Screen app icon** automatically change colors to match your chosen theme.
 
