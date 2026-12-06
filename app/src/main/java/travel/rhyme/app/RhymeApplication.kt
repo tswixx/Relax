@@ -1,11 +1,11 @@
 package travel.rhyme.app
 
 import android.app.Application
-import org.osmdroid.config.Configuration
+import org.maplibre.android.MapLibre
 
 class RhymeApplication : Application() {
     override fun onCreate() {
         super.onCreate()
-        Configuration.getInstance().userAgentValue = packageName
+        MapLibre.getInstance(this)
     }
 }

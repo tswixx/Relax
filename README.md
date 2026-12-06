@@ -22,8 +22,8 @@
   - Streams real creator `.mp4` / HLS travel videos from public social feeds via **Media3 ExoPlayer** with tap-to-pause, mute toggle, hold-for-2x speed, destination/topic sheets, custom video URL import, and live caption-to-map place matching.
 - **Custom Trip & Going-Home Countdown Widgets (`RelaxCountdownWidgetReceiver.kt`, `TripCountdownWidgets.kt`)**:
   - Counts down **days until your trip** AND **days until going home** both in-app (Dual Horizon, Boarding Pass, and Minimal Ring Dial styles) and via an installable **Android Home Screen Widget**.
-- **Retina HD World Map & Pinch-to-Zoom 3D Globe (`RhymeMapView.kt`, `InteractiveGlobeCanvas.kt`)**:
-  - `@2x` 512px Retina map tiles with 4 switchable layers (**Voyager HD**, **Minimal Light**, **Night Dark**, **Topographic**), long-press anywhere to pin & reverse-geocode, and a pinch-to-zoom 3D Orthographic Travel Globe with UV blacklight passport stamps.
+- **60fps GPU Vector HD World Map & Pinch-to-Zoom 3D Globe (`RhymeMapView.kt`, `InteractiveGlobeCanvas.kt`)**:
+  - Razor-sharp native vector maps powered by **MapLibre** & keyless **OpenFreeMap** with 5 switchable layers (**Liberty Vector HD** with 3D buildings, **Minimal Light**, **Night Dark**, **Topographic HD**, and **Satellite HD**), smooth rotation/tilt, long-press anywhere to pin & reverse-geocode, and a pinch-to-zoom 3D Orthographic Travel Globe with UV blacklight passport stamps.
 - **7 App Themes, Bouncy Physics & 3D Scrolling Wheels (`Theme.kt`, `MotionAndPickers.kt`)**:
   - Switch live between 7 light & OLED dark themes (**Relax Sky**, **Midnight Dark**, **Amalfi Terracotta**, **Kyoto Matcha**, **Santorini Cobalt**, **Tokyo Sunset**, **Nordic Minimal**), spring-animated `bouncyClickable` controls, 3D cylindrical scrolling date/time/duration wheels (`RelaxWheelPicker`), and sleek `RelaxSelectionSheet` menus.
 

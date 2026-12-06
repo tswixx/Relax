@@ -32,10 +32,11 @@ enum class RelaxThemePreset(
 
 @Serializable
 enum class MapTileStyle(val label: String, val subtitle: String) {
-    VOYAGER_HD("Voyager HD", "Crisp Apple-Maps style pastel street map"),
-    POSITRON_LIGHT("Minimal Light", "Clean architectural silver street map"),
-    DARK_MATTER("Night Dark", "High-contrast dark mode world map"),
-    TERRAIN_TOPO("Topographic", "Elevation contours, peaks & trails")
+    VOYAGER_HD("Liberty Vector HD", "Crisp Apple-Maps style pastel vector map & 3D buildings"),
+    POSITRON_LIGHT("Minimal Light", "Clean architectural silver vector street map"),
+    DARK_MATTER("Night Dark", "High-contrast dark mode vector world map"),
+    TERRAIN_TOPO("Topographic HD", "Global shaded relief, elevation contours & peaks"),
+    SATELLITE_HD("Satellite HD", "High-resolution global aerial & satellite imagery")
 }
 
 @Serializable

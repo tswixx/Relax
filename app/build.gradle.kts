@@ -94,9 +94,8 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.navigation:navigation-compose:2.8.4")
 
-    // High-Definition Interactive World Map (OSMDroid + Retina Carto tiles)
-    implementation("org.osmdroid:osmdroid-android:6.1.20")
-    implementation("androidx.preference:preference-ktx:1.2.1")
+    // 60fps GPU Vector HD World Map (MapLibre Native + OpenFreeMap keyless vector tiles)
+    implementation("org.maplibre.gl:android-sdk:13.8.0")
 
     // OkHttp for Worldwide Geocoding (Photon/Nominatim), Social Video Feeds, oEmbed & Weather
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

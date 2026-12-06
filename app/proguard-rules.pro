@@ -3,4 +3,5 @@
 -keepclassmembers class * {
     @kotlinx.serialization.Serializer <fields>;
 }
--dontwarn org.osmdroid.**
+-dontwarn org.maplibre.**
+-keep class org.maplibre.** { *; }
