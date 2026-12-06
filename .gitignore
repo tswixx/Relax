@@ -11,6 +11,7 @@ local.properties
 captures/
 .externalNativeBuild/
 
-# Keystore temp files
+# Keystore temp files & staged release APKs
 *.jks
 *.keystore
+dist/

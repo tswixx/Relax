@@ -5,12 +5,12 @@ import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -132,14 +132,20 @@ fun SimpleLoginScreen(
                             .offset(y = (-floatY).dp)
                             .size(54.dp)
                     )
-                    Image(
-                        painter = painterResource(R.drawable.relax_icon),
-                        contentDescription = "Relax",
-                        modifier = Modifier
-                            .size(84.dp)
-                            .shadow(16.dp, RoundedCornerShape(24.dp))
-                            .clip(RoundedCornerShape(24.dp))
-                    )
+                    Crossfade(
+                        targetState = activeTheme.appIconRes,
+                        animationSpec = tween(260),
+                        label = "loginThemeIconCrossfade"
+                    ) { iconRes ->
+                        Image(
+                            painter = painterResource(iconRes),
+                            contentDescription = "Relax",
+                            modifier = Modifier
+                                .size(84.dp)
+                                .shadow(16.dp, RoundedCornerShape(24.dp))
+                                .clip(RoundedCornerShape(24.dp))
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(8.dp))
@@ -240,11 +246,13 @@ fun SimpleLoginScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Box(
+                                Image(
+                                    painter = painterResource(preset.appIconRes),
+                                    contentDescription = null,
                                     modifier = Modifier
-                                        .size(12.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(preset.previewPrimaryHex))
+                                        .size(18.dp)
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .border(0.5.dp, RhymeColors.BorderSubtle, RoundedCornerShape(5.dp))
                                 )
                                 Text(
                                     text = preset.displayName,

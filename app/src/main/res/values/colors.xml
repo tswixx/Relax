@@ -4,4 +4,10 @@
     <color name="rhyme_blue">#00A3FF</color>
     <color name="rhyme_ink">#1C1C1E</color>
     <color name="ic_launcher_background">#FFFFFF</color>
+    <color name="ic_launcher_bg_midnight">#0B0F17</color>
+    <color name="ic_launcher_bg_amalfi">#FFF8F4</color>
+    <color name="ic_launcher_bg_matcha">#F3F9F5</color>
+    <color name="ic_launcher_bg_cobalt">#F4F7FF</color>
+    <color name="ic_launcher_bg_tokyo">#13111C</color>
+    <color name="ic_launcher_bg_nordic">#F8FAFC</color>
 </resources>

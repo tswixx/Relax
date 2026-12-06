@@ -408,7 +408,7 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
         updateAndPersist { state ->
             state.copy(profile = state.profile.copy(themePreset = preset))
         }
-        showToast("Theme: ${preset.displayName}")
+        showToast("Theme & app icon: ${preset.displayName}")
     }
 
     fun setMapStyle(style: MapTileStyle) {

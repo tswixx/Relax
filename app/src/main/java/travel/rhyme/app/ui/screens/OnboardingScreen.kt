@@ -209,7 +209,7 @@ private fun OnboardingHeroStep(bobOffset: Float) {
             )
 
             Image(
-                painter = painterResource(R.drawable.relax_icon),
+                painter = painterResource(RhymeColors.activePreset.appIconRes),
                 contentDescription = "Relax",
                 modifier = Modifier
                     .size(114.dp)
@@ -517,7 +517,7 @@ private fun OnboardingPassportKeepsakeStep() {
                     )
                 }
                 Image(
-                    painter = painterResource(R.drawable.relax_icon),
+                    painter = painterResource(RhymeColors.activePreset.appIconRes),
                     contentDescription = null,
                     modifier = Modifier
                         .size(44.dp)

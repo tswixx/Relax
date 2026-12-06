@@ -19,15 +19,80 @@ enum class RelaxThemePreset(
     val isDark: Boolean,
     val previewPrimaryHex: Long,
     val previewBgHex: Long,
-    val previewCardHex: Long
+    val previewCardHex: Long,
+    @param:DrawableRes val appIconRes: Int,
+    val launcherAliasClassName: String
 ) {
-    RELAX_SKY("Relax Sky", "Signature sky blue & warm cream", false, 0xFF00A3FF, 0xFFF7F8FA, 0xFFFFFFFF),
-    MIDNIGHT_OLED("Midnight Dark", "Sleek obsidian & luminous cyan", true, 0xFF38BDF8, 0xFF0B0F17, 0xFF151C28),
-    AMALFI_SUN("Amalfi Terracotta", "Warm Mediterranean linen & coral", false, 0xFFE05A47, 0xFFFCF7F2, 0xFFFFFFFF),
-    KYOTO_MATCHA("Kyoto Matcha", "Calm botanical sage & mist paper", false, 0xFF2A855E, 0xFFF3F8F5, 0xFFFFFFFF),
-    SANTORINI_COBALT("Santorini Cobalt", "Crisp Aegean white & royal blue", false, 0xFF2563EB, 0xFFF4F7FF, 0xFFFFFFFF),
-    TOKYO_TWILIGHT("Tokyo Sunset", "Deep plum dusk & neon rose", true, 0xFFFB7185, 0xFF13111C, 0xFF1E1B2E),
-    NORDIC_SLATE("Nordic Minimal", "Clean architectural snow & slate", false, 0xFF334155, 0xFFF8FAFC, 0xFFFFFFFF)
+    RELAX_SKY(
+        "Relax Sky",
+        "Signature sky blue & warm cream",
+        false,
+        0xFF00A3FF,
+        0xFFF7F8FA,
+        0xFFFFFFFF,
+        R.drawable.relax_icon,
+        "travel.rhyme.app.LauncherSky"
+    ),
+    MIDNIGHT_OLED(
+        "Midnight Dark",
+        "Sleek obsidian & luminous cyan",
+        true,
+        0xFF38BDF8,
+        0xFF0B0F17,
+        0xFF151C28,
+        R.drawable.relax_icon_midnight,
+        "travel.rhyme.app.LauncherMidnight"
+    ),
+    AMALFI_SUN(
+        "Amalfi Terracotta",
+        "Warm Mediterranean linen & coral",
+        false,
+        0xFFE05A47,
+        0xFFFCF7F2,
+        0xFFFFFFFF,
+        R.drawable.relax_icon_amalfi,
+        "travel.rhyme.app.LauncherAmalfi"
+    ),
+    KYOTO_MATCHA(
+        "Kyoto Matcha",
+        "Calm botanical sage & mist paper",
+        false,
+        0xFF2A855E,
+        0xFFF3F8F5,
+        0xFFFFFFFF,
+        R.drawable.relax_icon_matcha,
+        "travel.rhyme.app.LauncherMatcha"
+    ),
+    SANTORINI_COBALT(
+        "Santorini Cobalt",
+        "Crisp Aegean white & royal blue",
+        false,
+        0xFF2563EB,
+        0xFFF4F7FF,
+        0xFFFFFFFF,
+        R.drawable.relax_icon_cobalt,
+        "travel.rhyme.app.LauncherCobalt"
+    ),
+    TOKYO_TWILIGHT(
+        "Tokyo Sunset",
+        "Deep plum dusk & neon rose",
+        true,
+        0xFFFB7185,
+        0xFF13111C,
+        0xFF1E1B2E,
+        R.drawable.relax_icon_tokyo,
+        "travel.rhyme.app.LauncherTokyo"
+    ),
+    NORDIC_SLATE(
+        "Nordic Minimal",
+        "Clean architectural snow & slate",
+        false,
+        0xFF334155,
+        0xFFF8FAFC,
+        0xFFFFFFFF,
+        R.drawable.relax_icon_nordic,
+        "travel.rhyme.app.LauncherNordic"
+    )
 }
 
 @Serializable

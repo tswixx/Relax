@@ -430,9 +430,9 @@ fun PassportProfileScreen(
                             .padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Text("App Themes", style = MaterialTheme.typography.titleLarge, color = RhymeColors.InkPrimary)
+                        Text("App Themes & Icon", style = MaterialTheme.typography.titleLarge, color = RhymeColors.InkPrimary)
                         Text(
-                            "Personalize Relax with 7 curated light and OLED dark palettes while keeping our signature typography.",
+                            "Personalize Relax with 7 light and OLED dark palettes—your Home Screen app icon automatically updates to match.",
                             style = MaterialTheme.typography.bodySmall,
                             color = RhymeColors.InkSecondary
                         )
@@ -454,21 +454,19 @@ fun PassportProfileScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Box(
+                                Image(
+                                    painter = painterResource(preset.appIconRes),
+                                    contentDescription = preset.displayName,
                                     modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(preset.previewBgHex))
-                                        .border(2.dp, Color(preset.previewPrimaryHex), CircleShape),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(16.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(preset.previewPrimaryHex))
-                                    )
-                                }
+                                        .size(42.dp)
+                                        .shadow(4.dp, RoundedCornerShape(11.dp))
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .border(
+                                            width = if (isSelected) 1.5.dp else 0.8.dp,
+                                            color = if (isSelected) Color(preset.previewPrimaryHex) else RhymeColors.BorderSubtle,
+                                            shape = RoundedCornerShape(11.dp)
+                                        )
+                                )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(preset.displayName, style = MaterialTheme.typography.titleSmall, color = RhymeColors.InkPrimary)
                                     Text(preset.subtitle, style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)

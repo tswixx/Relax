@@ -34,6 +34,7 @@ import travel.rhyme.app.ui.components.ConfettiBurstOverlay
 import travel.rhyme.app.ui.components.CustomTabBar
 import travel.rhyme.app.ui.components.RhymeToastPill
 import travel.rhyme.app.ui.screens.*
+import travel.rhyme.app.ui.theme.LauncherIconManager
 import travel.rhyme.app.ui.theme.RhymeTheme
 import travel.rhyme.app.viewmodel.RhymeViewModel
 import java.time.LocalDate
@@ -75,6 +76,16 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIncomingIntent(intent)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations && viewModel.isHydrated.value) {
+            LauncherIconManager.syncLauncherIcon(
+                applicationContext,
+                viewModel.appState.value.profile.themePreset
+            )
+        }
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
