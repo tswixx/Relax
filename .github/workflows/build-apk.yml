@@ -1,0 +1,105 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: "APK build variant to generate"
+        required: true
+        default: "release"
+        type: choice
+        options:
+          - release
+          - debug
+      create_github_release:
+        description: "Also publish the APK as a GitHub Release?"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Build Installable Rhyme APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make gradlew executable
+        run: chmod +x ./gradlew
+
+      - name: Generate signing keystore for installable Release APK
+        if: inputs.build_type == 'release'
+        run: |
+          keytool -genkeypair -v \
+            -keystore "${RUNNER_TEMP}/rhyme-release.jks" \
+            -storepass rhymeandroid \
+            -keypass rhymeandroid \
+            -alias rhyme \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Rhyme Android, OU=Mobile, O=Rhyme, L=London, S=London, C=GB"
+
+      - name: Build Debug APK
+        if: inputs.build_type == 'debug'
+        run: ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Build Signed Release APK
+        if: inputs.build_type == 'release'
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/rhyme-release.jks
+          ANDROID_KEYSTORE_PASSWORD: rhymeandroid
+          ANDROID_KEY_ALIAS: rhyme
+          ANDROID_KEY_PASSWORD: rhymeandroid
+        run: ./gradlew :app:assembleRelease --no-daemon
+
+      - name: Prepare installable APK output
+        id: apk_out
+        run: |
+          mkdir -p dist
+          if [ "${{ inputs.build_type }}" = "debug" ]; then
+            SRC_APK=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
+            OUT_NAME="Rhyme-Android-debug.apk"
+          else
+            SRC_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+            OUT_NAME="Rhyme-Android-release.apk"
+          fi
+          cp "$SRC_APK" "dist/$OUT_NAME"
+          ls -lh "dist/$OUT_NAME"
+          echo "apk_path=dist/$OUT_NAME" >> "$GITHUB_OUTPUT"
+          echo "apk_name=$OUT_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Installable APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rhyme-Android-${{ inputs.build_type }}-apk
+          path: ${{ steps.apk_out.outputs.apk_path }}
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Publish GitHub Release (Optional)
+        if: inputs.create_github_release == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="android-v1.5.0-run${{ github.run_number }}"
+          gh release create "$TAG" "${{ steps.apk_out.outputs.apk_path }}" \
+            --title "Rhyme Android Build #${{ github.run_number }}" \
+            --notes "Manually triggered installable Android APK (${{ inputs.build_type }})."

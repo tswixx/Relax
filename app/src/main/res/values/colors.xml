@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="launch_background">#FCF8F5</color>
+    <color name="rhyme_blue">#00A3FF</color>
+    <color name="rhyme_ink">#1C1C1E</color>
+    <color name="ic_launcher_background">#FFFFFF</color>
+</resources>
