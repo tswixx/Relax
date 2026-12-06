@@ -14,8 +14,13 @@ android {
         applicationId = "travel.rhyme.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "2.1.0"
+        versionCode = 12
+        versionName = "2.2.0"
+
+        val resendKey = (System.getenv("RELAX_RESEND_API_KEY") ?: "").replace("\"", "")
+        val resendFrom = (System.getenv("RELAX_EMAIL_FROM") ?: "Relax <onboarding@resend.dev>").replace("\"", "")
+        buildConfigField("String", "RELAX_RESEND_API_KEY", "\"$resendKey\"")
+        buildConfigField("String", "RELAX_EMAIL_FROM", "\"$resendFrom\"")
 
         vectorDrawables {
             useSupportLibrary = true

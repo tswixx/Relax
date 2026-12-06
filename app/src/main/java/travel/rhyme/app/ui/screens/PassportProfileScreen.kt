@@ -432,7 +432,7 @@ fun PassportProfileScreen(
                     ) {
                         Text("App Themes & Icon", style = MaterialTheme.typography.titleLarge, color = RhymeColors.InkPrimary)
                         Text(
-                            "Personalize Relax with 7 light and OLED dark palettes—your Home Screen app icon automatically updates to match.",
+                            "Personalize Relax with 7 light and OLED dark palettes. Selecting a theme refreshes your Home Screen / Apps Drawer icon to match.",
                             style = MaterialTheme.typography.bodySmall,
                             color = RhymeColors.InkSecondary
                         )
@@ -929,6 +929,36 @@ fun PassportProfileScreen(
                             Text("Replay Welcome Tour")
                         }
 
+                        if (profile.email.isNotBlank()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(RhymeColors.SurfaceElevated)
+                                    .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(14.dp))
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    painter = painterResource(
+                                        if (profile.authProvider == "GOOGLE") R.drawable.ic_logo_google else R.drawable.ic_sparkle_ai
+                                    ),
+                                    contentDescription = null,
+                                    tint = Color.Unspecified,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (profile.authProvider == "GOOGLE") "Signed in with Google" else "Verified Email Account",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = RhymeColors.InkSecondary
+                                    )
+                                    Text(profile.email, style = MaterialTheme.typography.bodyMedium, color = RhymeColors.InkPrimary)
+                                }
+                            }
+                        }
+
                         TextButton(
                             onClick = onSignOut,
                             colors = ButtonDefaults.textButtonColors(contentColor = RhymeColors.DangerRed),
@@ -936,7 +966,7 @@ fun PassportProfileScreen(
                         ) {
                             Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Sign Out / Switch JSON Profile")
+                            Text("Sign Out / Switch Account")
                         }
                     }
                 }

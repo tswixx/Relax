@@ -1,6 +1,8 @@
 package travel.rhyme.app.data
 
 import android.content.Context
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.text.Html
@@ -10,6 +12,7 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.*
 import okhttp3.Request
 import travel.rhyme.app.model.ExploreReel
@@ -31,7 +34,8 @@ data class ExtractedSocialPost(
     val explicitLat: Double? = null,
     val explicitLng: Double? = null,
     val taggedPoiName: String = "",
-    val taggedPoiCity: String = ""
+    val taggedPoiCity: String = "",
+    val ocrExtractedText: String = ""
 )
 
 object SocialMediaService {
@@ -339,8 +343,8 @@ object SocialMediaService {
                 }
             }
 
-            // 2c. Resilient public TikTok API fallback when TikTok HTML serves JS challenge on mobile networks
-            if (title.isBlank() && description.isBlank() && taggedPoiName.isBlank()) {
+            // 2c. Also query public TikWM metadata API for TikTok (returns playable MP4 stream for frame OCR, high-res cover, full title, and POI!)
+            if (videoStream.isBlank() || (title.isBlank() && description.isBlank()) || taggedPoiName.isBlank()) {
                 runCatching {
                     val api = "https://www.tikwm.com/api/?url=${URLEncoder.encode(finalUrl, "UTF-8")}"
                     val req = Request.Builder().url(api).header("User-Agent", DESKTOP_BROWSER_UA).build()
@@ -350,21 +354,30 @@ object SocialMediaService {
                                 .jsonObject["data"]?.jsonObject
                             if (data != null) {
                                 val tkTitle = data["title"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
-                                if (tkTitle.isNotBlank()) {
+                                if (tkTitle.isNotBlank() && description.isBlank()) {
                                     description = tkTitle
+                                }
+                                if (tkTitle.isNotBlank() && title.isBlank()) {
                                     title = tkTitle.lineSequence().first().take(90)
                                 }
-                                author = data["author"]?.jsonObject?.get("unique_id")?.jsonPrimitive?.contentOrNull
-                                    ?: author
-                                thumb = data["origin_cover"]?.jsonPrimitive?.contentOrNull
-                                    ?: data["cover"]?.jsonPrimitive?.contentOrNull
-                                    ?: thumb
-                                videoStream = data["play"]?.jsonPrimitive?.contentOrNull ?: videoStream
+                                if (author.isBlank()) {
+                                    author = data["author"]?.jsonObject?.get("unique_id")?.jsonPrimitive?.contentOrNull.orEmpty()
+                                }
+                                if (thumb.isBlank()) {
+                                    thumb = data["origin_cover"]?.jsonPrimitive?.contentOrNull
+                                        ?: data["cover"]?.jsonPrimitive?.contentOrNull
+                                        ?: ""
+                                }
+                                if (videoStream.isBlank()) {
+                                    val playRaw = data["play"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                                    if (playRaw.startsWith("http")) videoStream = playRaw
+                                }
                                 val poiObj = data["poi_info"]?.jsonObject ?: data["poi"]?.jsonObject
-                                if (poiObj != null) {
+                                if (poiObj != null && taggedPoiName.isBlank()) {
                                     taggedPoiName = poiObj["poi_name"]?.jsonPrimitive?.contentOrNull
                                         ?: poiObj["name"]?.jsonPrimitive?.contentOrNull
-                                        ?: taggedPoiName
+                                        ?: poiObj["title"]?.jsonPrimitive?.contentOrNull
+                                        ?: ""
                                     taggedPoiCity = poiObj["city"]?.jsonPrimitive?.contentOrNull ?: taggedPoiCity
                                 }
                             }
@@ -533,7 +546,16 @@ object SocialMediaService {
             }
         }
 
-        // Include any tagged POI + on-screen sticker texts + extra caption text pasted alongside the URL
+        // 4. On-Device ML Kit OCR on the Video Cover Thumbnail & Sampled Video Frames!
+        //    Catches burned-in on-screen venue titles (e.g. "1. Café de Flore" shown on video frames when caption is vague).
+        val ocrVideoText = if (detectedSource in setOf(SourceType.TIKTOK, SourceType.INSTAGRAM, SourceType.YOUTUBE)) {
+            ocrRemoteMediaFrames(thumbUrl = thumb, videoStreamUrl = videoStream, creatorHandle = author)
+        } else ""
+        if (ocrVideoText.isNotBlank()) {
+            extraExtractedLines.add(ocrVideoText)
+        }
+
+        // Include any tagged POI + on-screen sticker/OCR texts + extra caption text pasted alongside the URL
         val extraUserText = rawUrl.replace(cleanUrl, "").trim()
         val poiLine = if (taggedPoiName.isNotBlank()) {
             if (taggedPoiCity.isNotBlank() && !taggedPoiName.contains(taggedPoiCity, true)) {
@@ -569,8 +591,89 @@ object SocialMediaService {
             explicitLat = explicitLat,
             explicitLng = explicitLng,
             taggedPoiName = taggedPoiName,
-            taggedPoiCity = taggedPoiCity
+            taggedPoiCity = taggedPoiCity,
+            ocrExtractedText = ocrVideoText
         )
+    }
+
+    /**
+     * Runs real on-device Google ML Kit OCR on a social post's cover thumbnail AND up to 4 keyframes
+     * sampled directly from its video stream (bounded by a fast timeout so UI stays snappy).
+     */
+    private suspend fun ocrRemoteMediaFrames(
+        thumbUrl: String,
+        videoStreamUrl: String,
+        creatorHandle: String
+    ): String = withContext(Dispatchers.IO) {
+        if (thumbUrl.isBlank() && videoStreamUrl.isBlank()) return@withContext ""
+        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        val collectedLines = LinkedHashSet<String>()
+        val handleClean = creatorHandle.removePrefix("@").lowercase(Locale.US)
+
+        fun acceptOcrLine(raw: String) {
+            val txt = raw.trim()
+            if (txt.length !in 3..64) return
+            val lower = txt.lowercase(Locale.US)
+            if (lower == "tiktok" || lower == "instagram" || lower == "reels" || lower == "shorts") return
+            if (handleClean.isNotBlank() && lower.contains(handleClean)) return
+            if (txt.startsWith("@")) return
+            if (txt.matches(Regex("^[\\d:%\\s+.,/-]+$"))) return
+            collectedLines.add(txt)
+        }
+
+        try {
+            // 1. OCR high-res cover thumbnail
+            if (thumbUrl.startsWith("http", true)) {
+                runCatching {
+                    val req = Request.Builder().url(thumbUrl).header("User-Agent", DESKTOP_BROWSER_UA).build()
+                    WorldPlacesService.httpClient.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val bytes = resp.body?.bytes()
+                            if (bytes != null && bytes.isNotEmpty()) {
+                                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                if (bmp != null) {
+                                    val vision = recognizer.process(InputImage.fromBitmap(bmp, 0)).await()
+                                    vision.textBlocks.flatMap { it.lines }.forEach { acceptOcrLine(it.text) }
+                                    bmp.recycle()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Sample up to 4 keyframes from direct MP4 video stream if available (e.g. TikTok stream)
+            if (videoStreamUrl.startsWith("http", true) && !videoStreamUrl.contains(".m3u8", true)) {
+                withTimeoutOrNull(6_500L) {
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(
+                            videoStreamUrl,
+                            mapOf("User-Agent" to DESKTOP_BROWSER_UA)
+                        )
+                        val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                            ?.toLongOrNull() ?: 10_000L
+                        val sampleUsList = listOf(0.15, 0.40, 0.65, 0.85)
+                            .map { frac -> ((durMs * frac).toLong().coerceIn(500L, 25_000L)) * 1000L }
+                            .distinct()
+                        for (timeUs in sampleUsList) {
+                            val frame = retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                                ?: continue
+                            val vision = recognizer.process(InputImage.fromBitmap(frame, 0)).await()
+                            vision.textBlocks.flatMap { it.lines }.forEach { acceptOcrLine(it.text) }
+                            frame.recycle()
+                        }
+                    } catch (_: Throwable) {
+                    } finally {
+                        runCatching { retriever.release() }
+                    }
+                }
+            }
+        } finally {
+            runCatching { recognizer.close() }
+        }
+
+        collectedLines.joinToString("\n")
     }
 
     private data class TikTokHydrationExtract(
@@ -591,8 +694,10 @@ object SocialMediaService {
         return runCatching {
             val root = json.parseToJsonElement(scriptMatch.groupValues[1]).jsonObject
             val defaultScope = root["__DEFAULT_SCOPE__"]?.jsonObject ?: return null
-            val itemStruct = defaultScope["webapp.video-detail"]
-                ?.jsonObject?.get("itemInfo")
+            val detailEntry = defaultScope.entries.firstOrNull { (k, v) ->
+                k.contains("video-detail", true) || (v is JsonObject && "itemInfo" in v.jsonObject)
+            }?.value?.jsonObject ?: return null
+            val itemStruct = detailEntry["itemInfo"]
                 ?.jsonObject?.get("itemStruct")?.jsonObject
                 ?: return null
 
@@ -602,7 +707,8 @@ object SocialMediaService {
                 ?: itemStruct["video"]?.jsonObject?.get("cover")?.jsonPrimitive?.contentOrNull
                 ?: ""
             val poi = itemStruct["poi"]?.jsonObject
-            val poiName = poi?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+            val poiName = (poi?.get("name")?.jsonPrimitive?.contentOrNull
+                ?: poi?.get("title")?.jsonPrimitive?.contentOrNull).orEmpty().trim()
             val poiCity = listOfNotNull(
                 poi?.get("city")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
                 poi?.get("address")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }

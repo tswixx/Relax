@@ -339,8 +339,9 @@ fun AddImportModalSheet(
                         SourceType.TIKTOK, SourceType.INSTAGRAM, SourceType.YOUTUBE -> "Matching places from video..."
                         else -> "Geocoding real places..."
                     },
-                    subtitle = "Fetching exact coordinates & city context worldwide",
+                    subtitle = "Reading captions, location tags & video frames",
                     isDoneExternal = isExtractionDone,
+                    brandLogoRes = activeSourceType.brandLogoRes(),
                     onFinished = { mode = ImportFlowMode.REVIEW }
                 )
 
@@ -451,6 +452,42 @@ private fun ImportMainMenu(
             }
         }
 
+        // Cool Social Platform Strip
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(RhymeColors.SurfaceElevated)
+                .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(18.dp))
+                .bouncyClickable(haptic = true, onClick = onSelectLink)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    R.drawable.ic_logo_tiktok,
+                    R.drawable.ic_logo_instagram,
+                    R.drawable.ic_logo_youtube,
+                    R.drawable.ic_logo_google_maps
+                ).forEach { logoRes ->
+                    Icon(
+                        painter = painterResource(logoRes),
+                        contentDescription = null,
+                        tint = Color.Unspecified,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Social & Video Importer", style = MaterialTheme.typography.labelLarge, color = RhymeColors.InkPrimary)
+                Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = RhymeColors.InkTertiary, modifier = Modifier.size(18.dp))
+            }
+        }
+
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             ImportOptionTile(
                 title = "Import via Link",
@@ -485,8 +522,8 @@ private fun ImportMainMenu(
             ImportOptionTile(
                 title = "Google Maps Pin/List",
                 subtitle = "Exact @lat,lng & place URLs",
-                iconRes = R.drawable.ic_location_scan,
-                iconTint = RhymeColors.SuccessGreen,
+                iconRes = R.drawable.ic_logo_google_maps,
+                iconTint = Color.Unspecified,
                 bg = RhymeColors.SuccessGreenBg,
                 onClick = onSelectMapsList,
                 modifier = Modifier.weight(1f)
@@ -718,24 +755,90 @@ private fun ImportLinkStep(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(165.dp)
+                .height(155.dp)
                 .clip(RoundedCornerShape(20.dp))
                 .background(RhymeColors.SurfaceMuted)
         ) {
             RawVideoGuidePlayer(rawResId = R.raw.tiktok_slider_1, modifier = Modifier.fillMaxSize())
         }
 
+        val detectedLogoSource = remember(urlText) {
+            when {
+                urlText.contains("tiktok", true) -> SourceType.TIKTOK
+                urlText.contains("instagram", true) -> SourceType.INSTAGRAM
+                urlText.contains("youtube", true) || urlText.contains("youtu.be", true) -> SourceType.YOUTUBE
+                urlText.contains("maps", true) || urlText.contains("goo.gl", true) -> SourceType.GOOGLE_MAPS
+                else -> null
+            }
+        }
+
+        // Interactive Social Platform Badges (lights up to match your pasted URL!)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(
+                Triple(SourceType.TIKTOK, "TikTok", R.drawable.ic_logo_tiktok),
+                Triple(SourceType.INSTAGRAM, "Instagram", R.drawable.ic_logo_instagram),
+                Triple(SourceType.YOUTUBE, "YouTube", R.drawable.ic_logo_youtube),
+                Triple(SourceType.GOOGLE_MAPS, "Maps", R.drawable.ic_logo_google_maps)
+            ).forEach { (src, label, logo) ->
+                val isDetected = detectedLogoSource == src
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (isDetected) RhymeColors.RhymeBlueSoft else RhymeColors.SurfaceElevated)
+                        .border(
+                            width = if (isDetected) 1.6.dp else 1.dp,
+                            color = if (isDetected) RhymeColors.RhymeBlue else RhymeColors.BorderSubtle,
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        .padding(vertical = 8.dp, horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        painter = painterResource(logo),
+                        contentDescription = label,
+                        tint = Color.Unspecified,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isDetected) RhymeColors.RhymeBlueDark else RhymeColors.InkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
         Text(
-            "Paste any TikTok, YouTube, Instagram, Google Maps, or travel blog link (plus optional caption text). Relax fetches the real post metadata and geocodes the exact places mentioned.",
-            style = MaterialTheme.typography.bodyMedium,
+            "Paste any TikTok, Instagram Reel, YouTube Short, or Google Maps link. Relax reads the post caption, tagged POI, and on-screen video text via OCR.",
+            style = MaterialTheme.typography.bodySmall,
             color = RhymeColors.InkSecondary
         )
 
         OutlinedTextField(
             value = urlText,
             onValueChange = onUrlChange,
-            placeholder = { Text("https://tiktok.com/... or https://youtube.com/...") },
-            leadingIcon = { Icon(Icons.Rounded.Link, contentDescription = null, tint = RhymeColors.RhymeBlue) },
+            placeholder = { Text("https://vm.tiktok.com/... or https://instagram.com/reel/...") },
+            leadingIcon = {
+                val logoRes = detectedLogoSource?.brandLogoRes()
+                if (logoRes != null) {
+                    Icon(
+                        painter = painterResource(logoRes),
+                        contentDescription = null,
+                        tint = Color.Unspecified,
+                        modifier = Modifier.size(20.dp)
+                    )
+                } else {
+                    Icon(Icons.Rounded.Link, contentDescription = null, tint = RhymeColors.RhymeBlue)
+                }
+            },
             trailingIcon = {
                 TextButton(onClick = onPasteClipboard) {
                     Text("Paste", color = RhymeColors.RhymeBlue, fontWeight = FontWeight.SemiBold)
@@ -1227,7 +1330,17 @@ private fun ImportedReviewStep(
             IconButton(onClick = onBack, modifier = Modifier.size(36.dp).clip(CircleShape).background(RhymeColors.SurfaceMuted)) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = RhymeColors.InkPrimary)
             }
-            Text("Matched from ${sourceType.displayName}", style = MaterialTheme.typography.titleMedium, color = RhymeColors.InkPrimary)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                sourceType.brandLogoRes()?.let { logoRes ->
+                    Icon(
+                        painter = painterResource(logoRes),
+                        contentDescription = null,
+                        tint = Color.Unspecified,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                Text("Matched from ${sourceType.displayName}", style = MaterialTheme.typography.titleMedium, color = RhymeColors.InkPrimary)
+            }
             IconButton(onClick = onClose, modifier = Modifier.size(36.dp).clip(CircleShape).background(RhymeColors.SurfaceMuted)) {
                 Icon(Icons.Rounded.Close, contentDescription = "Close", tint = RhymeColors.InkPrimary)
             }

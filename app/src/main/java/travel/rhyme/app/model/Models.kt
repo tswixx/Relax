@@ -170,7 +170,16 @@ enum class SourceType(val displayName: String) {
     EXPLORE("Videos"),
     WEB("Web Link"),
     SHARE_CODE("Shared Code"),
-    MANUAL("Added by You")
+    MANUAL("Added by You");
+
+    @DrawableRes
+    fun brandLogoRes(): Int? = when (this) {
+        TIKTOK -> R.drawable.ic_logo_tiktok
+        INSTAGRAM -> R.drawable.ic_logo_instagram
+        YOUTUBE -> R.drawable.ic_logo_youtube
+        GOOGLE_MAPS -> R.drawable.ic_logo_google_maps
+        else -> null
+    }
 }
 
 @Serializable
@@ -547,6 +556,8 @@ data class ShareableListBundle(
 data class UserProfile(
     val displayName: String = "",
     val handle: String = "",
+    val email: String = "",
+    val authProvider: String = "LOCAL",
     val bio: String = "",
     val homeCity: String = "",
     val joinedAtEpochMillis: Long = 0L,

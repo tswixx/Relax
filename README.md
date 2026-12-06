@@ -7,9 +7,8 @@
 
 ## Features
 
-- **Private, Local-First Workspace**:
-  - Clean, user-owned travel workspace with zero forced templates, ads, tracking, or mandatory cloud accounts.
-  - Supports one-tap `.json` full-profile backup export and restore anytime from your **Passport** tab.
+- **Flexible Sign-In & Private Workspace**:
+  - Sign in or sign up with your **Google Account**, verify with an **Email 6-digit code**, or use a quick local profile—with one-tap `.json` full-profile backup export and restore anytime from your **Passport** tab.
 - **Instant Trip & List Share Codes**:
   - Share complete multi-day itineraries (**`RLXT-...`**) and curated spot lists (**`RLXL-...`**) or `relax://join?code=...` links directly between devices—including notes, schedules, and exact GPS pins—with no account required.
 - **Every City, Town, Village & Venue on Earth**:

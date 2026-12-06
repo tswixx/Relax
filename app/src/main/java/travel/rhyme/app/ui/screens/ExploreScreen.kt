@@ -519,6 +519,7 @@ private fun SavedVaultItemCard(
                 KindBadgePill(
                     kind = item.kind,
                     sourceLabel = item.sourceType.displayName,
+                    brandLogoRes = item.sourceType.brandLogoRes(),
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(12.dp)
@@ -551,6 +552,7 @@ private fun SavedVaultItemCard(
                 KindBadgePill(
                     kind = item.kind,
                     sourceLabel = item.sourceType.displayName,
+                    brandLogoRes = item.sourceType.brandLogoRes(),
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(12.dp)
@@ -698,14 +700,24 @@ private fun SavedVaultItemCard(
                                 .bouncyClickable(haptic = true, onClick = onOpenExternalUrl)
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                contentDescription = null,
-                                tint = RhymeColors.InkPrimary,
-                                modifier = Modifier.size(13.dp)
-                            )
+                            val bLogo = item.sourceType.brandLogoRes()
+                            if (bLogo != null) {
+                                Icon(
+                                    painter = painterResource(bLogo),
+                                    contentDescription = null,
+                                    tint = Color.Unspecified,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                    contentDescription = null,
+                                    tint = RhymeColors.InkPrimary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
                             Text(
                                 text = "Open ${item.sourceType.displayName}",
                                 style = MaterialTheme.typography.labelSmall,
@@ -749,6 +761,7 @@ private fun SavedVaultItemCard(
 private fun KindBadgePill(
     kind: SavedInputKind,
     sourceLabel: String,
+    brandLogoRes: Int? = null,
     modifier: Modifier = Modifier
 ) {
     val icon = when (kind) {
@@ -766,7 +779,16 @@ private fun KindBadgePill(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        Icon(imageVector = icon, contentDescription = null, tint = Color(0xFF7DD3FC), modifier = Modifier.size(13.dp))
+        if (brandLogoRes != null) {
+            Icon(
+                painter = painterResource(brandLogoRes),
+                contentDescription = null,
+                tint = Color.Unspecified,
+                modifier = Modifier.size(13.dp)
+            )
+        } else {
+            Icon(imageVector = icon, contentDescription = null, tint = Color(0xFF7DD3FC), modifier = Modifier.size(13.dp))
+        }
         Text(
             text = sourceLabel,
             style = MaterialTheme.typography.labelSmall,

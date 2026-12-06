@@ -125,8 +125,14 @@ object SmartLocationParser {
                 biasLng = contextDestination?.lng,
                 sourceType = effectiveSourceType,
                 sourceTitle = effectiveTitle,
-                limit = 3
-            ).firstOrNull()
+                limit = 4,
+                strictVenueMatch = false
+            ).firstOrNull { hit ->
+                contextDestination == null ||
+                    contextDestination.countryCode.isBlank() ||
+                    hit.countryCode.equals(contextDestination.countryCode, true) ||
+                    haversineMeters(contextDestination.lat, contextDestination.lng, hit.lat, hit.lng) < 300_000
+            }
             if (poiHit != null) {
                 extracted[poiHit.name.lowercase(Locale.US)] = poiHit.copy(
                     imageUrl = poiHit.imageUrl.ifBlank { postThumbUrl },
@@ -171,14 +177,18 @@ object SmartLocationParser {
                 biasLng = contextDestination?.lng,
                 sourceType = effectiveSourceType,
                 sourceTitle = effectiveTitle,
-                limit = 3
+                limit = 5,
+                strictVenueMatch = isUrl || sourceType == SourceType.SCREENSHOT
             )
-            val best = hits.firstOrNull { hit ->
-                contextDestination == null ||
-                    contextDestination.countryCode.isBlank() ||
+            // Never accept a cross-continent random match when the post's city/country is known!
+            val best = if (contextDestination != null && contextDestination.countryCode.isNotBlank()) {
+                hits.firstOrNull { hit ->
                     hit.countryCode.equals(contextDestination.countryCode, true) ||
-                    haversineMeters(contextDestination.lat, contextDestination.lng, hit.lat, hit.lng) < 250_000
-            } ?: hits.firstOrNull()
+                        haversineMeters(contextDestination.lat, contextDestination.lng, hit.lat, hit.lng) < 250_000
+                }
+            } else {
+                hits.firstOrNull()
+            }
 
             if (best != null) {
                 val key = best.name.lowercase(Locale.US)
@@ -193,9 +203,9 @@ object SmartLocationParser {
             }
         }
 
-        // 4. If the video/post mentioned a specific city/town/landmark (e.g. "Weekend in Bruges #belgium")
-        //    rather than listing individual restaurant names, discover real landmarks & spots in THAT exact place!
-        if (extracted.isEmpty() && contextDestination != null) {
+        // 4. For plain Notes (non-URL) where the user only typed a city name (e.g. "Weekend in Bruges"),
+        //    offer real landmarks in that city—NEVER dump unrelated city landmarks on social video URLs!
+        if (extracted.isEmpty() && contextDestination != null && !isUrl) {
             val cityRealSpots = WorldPlacesService.discoverRealSpotsForCity(
                 destination = contextDestination,
                 vibes = listOf(inferCategory(analysisText).label),
@@ -210,21 +220,34 @@ object SmartLocationParser {
             }
         }
 
-        // 5. Last-chance direct search on the cleaned title itself
+        // 5. Last-chance direct venue search on cleaned title ONLY if it isn't a conversational sentence
         if (extracted.isEmpty()) {
             val cleanedTitle = effectiveTitle
                 .replace(Regex("#\\S+"), "")
-                .replace(Regex("(?i)(tiktok|instagram|youtube|travel|guide|vlog|shorts|reel)"), "")
+                .replace(Regex("(?i)\\b(tiktok|instagram|youtube|shorts|reel|reels)\\b"), "")
                 .trim()
-            if (cleanedTitle.length >= 3) {
+            if (cleanedTitle.length in 3..48 && !isGenericStopSentence(cleanedTitle)) {
                 val directHits = WorldPlacesService.searchPlacesWorldwide(
-                    query = cleanedTitle,
+                    query = if (contextDestination != null && !cleanedTitle.contains(contextDestination.city, true)) {
+                        "$cleanedTitle ${contextDestination.city}"
+                    } else cleanedTitle,
+                    biasLat = contextDestination?.lat,
+                    biasLng = contextDestination?.lng,
                     sourceType = effectiveSourceType,
                     sourceTitle = effectiveTitle,
-                    limit = 5
-                )
+                    limit = 4,
+                    strictVenueMatch = true
+                ).filter { hit ->
+                    contextDestination == null ||
+                        contextDestination.countryCode.isBlank() ||
+                        hit.countryCode.equals(contextDestination.countryCode, true) ||
+                        haversineMeters(contextDestination.lat, contextDestination.lng, hit.lat, hit.lng) < 250_000
+                }
                 for (sp in directHits) {
-                    extracted[sp.name.lowercase(Locale.US)] = sp.copy(sourceUrl = sourceUrl)
+                    extracted[sp.name.lowercase(Locale.US)] = sp.copy(
+                        imageUrl = sp.imageUrl.ifBlank { postThumbUrl },
+                        sourceUrl = sourceUrl
+                    )
                 }
             }
         }
@@ -349,10 +372,33 @@ object SmartLocationParser {
             "share", "follow", "subscribe", "part one", "part two", "travel guide", "must visit",
             "hidden gems", "things to do", "read more", "save this", "link in bio", "for you",
             "all saved places", "private list", "watch till the end", "wait for it", "best places",
-            "my favorite", "day in my life"
+            "my favorite", "day in my life", "imported social post"
         )
         if (lower in genericExact) return true
-        if (lower.split(" ").size > 8) return true
+        val words = lower.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (words.isEmpty() || words.size > 7) return true
+
+        // Reject single generic words that are not specific venue names
+        val singleWordGeneric = setOf(
+            "best", "most", "good", "love", "view", "views", "food", "coffee", "matcha",
+            "dinner", "lunch", "brunch", "breakfast", "hotel", "beach", "park", "cafe",
+            "restaurant", "museum", "market", "temple", "shrine", "sunset", "sunrise",
+            "morning", "night", "today", "secret", "hidden", "viral", "famous", "popular",
+            "cheap", "free", "local", "guide", "trip", "vlog", "reel", "shorts", "travel",
+            "vacation", "holiday", "itinerary", "places", "spots", "recommendations", "recs"
+        )
+        if (words.size == 1 && words[0] in singleWordGeneric) return true
+
+        // Reject conversational / CTA social caption sentences (e.g. "Follow for part 2", "Save this for your trip")
+        val ctaPatterns = listOf(
+            "follow ", "follow@", "save this", "save for", "send this", "share this", "tag ",
+            "comment ", "dm me", "link in", "subscribe", "watch till", "watch until", "wait till",
+            "wait until", "wait for", "part 1", "part 2", "part 3", "episode ", "pov:", "pov ",
+            "you need", "you have to", "you must", "must try", "must see", "dont miss", "don't miss",
+            "dont walk", "don't walk", "things to", "places to", "where to", "what i ate",
+            "how to ", "how much", "why you", "come with me", "spend a day", "worth the hype"
+        )
+        if (ctaPatterns.any { lower.contains(it) }) return true
         return false
     }
 

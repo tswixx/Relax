@@ -353,8 +353,14 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
         _showAddImportSheet.value = false
     }
 
-    // ---- Simple Local Login, Actual Join Date, Themes & JSON Backup ----
-    fun loginSimple(displayName: String, handle: String, homeCity: String = "") {
+    // ---- Google Sign-In, Email OTP Code Verification & Local Profile ----
+    fun loginSimple(
+        displayName: String,
+        handle: String,
+        homeCity: String = "",
+        email: String = "",
+        authProvider: String = "LOCAL"
+    ) {
         val now = System.currentTimeMillis()
         updateAndPersist { state ->
             val recordedJoin = if (state.profile.joinedAtEpochMillis > 0L) {
@@ -366,6 +372,8 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
                 profile = state.profile.copy(
                     displayName = displayName.trim(),
                     handle = handle.trim(),
+                    email = email.trim().ifBlank { state.profile.email },
+                    authProvider = authProvider,
                     homeCity = homeCity.trim().ifBlank { state.profile.homeCity },
                     joinedAtEpochMillis = recordedJoin,
                     isLoggedIn = true,
@@ -443,7 +451,11 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 delay(180)
-                LauncherIconManager.syncLauncherIcon(context, preset)
+                LauncherIconManager.syncLauncherIcon(
+                    context = context,
+                    targetPreset = preset,
+                    forceLauncherCacheFlush = true
+                )
             }
         }
     }

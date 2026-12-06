@@ -183,9 +183,13 @@ fun RhymeAppRoot(viewModel: RhymeViewModel) {
                     initialName = state.profile.displayName,
                     initialHandle = state.profile.handle,
                     initialHomeCity = state.profile.homeCity,
+                    initialEmail = state.profile.email,
                     activeTheme = state.profile.themePreset,
                     onSelectTheme = { viewModel.setThemePreset(it, applyLauncherIconNow = false) },
-                    onLogin = { name, handle, homeCity -> viewModel.loginSimple(name, handle, homeCity) },
+                    onLogin = { name, handle, homeCity, email, provider ->
+                        viewModel.loginSimple(name, handle, homeCity, email, provider)
+                    },
+                    onShowToast = { viewModel.showToast(it) },
                     onImportBackupUri = { uri -> viewModel.importBackupFromUri(uri) },
                     onImportBackupRawJson = { raw -> viewModel.importBackupFromRawJson(raw) },
                     onViewOnboarding = { viewModel.replayOnboarding() }

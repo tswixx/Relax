@@ -159,7 +159,8 @@ object WorldPlacesService {
         biasLng: Double? = null,
         sourceType: SourceType = SourceType.MANUAL,
         sourceTitle: String = "",
-        limit: Int = 15
+        limit: Int = 15,
+        strictVenueMatch: Boolean = false
     ): List<Spot> = withContext(Dispatchers.IO) {
         val q = query.trim()
         if (q.isBlank()) return@withContext emptyList()
@@ -198,6 +199,27 @@ object WorldPlacesService {
                     val house = props["housenumber"]?.jsonPrimitive?.content.orEmpty()
                     val osmKey = props["osm_key"]?.jsonPrimitive?.content.orEmpty()
                     val osmVal = props["osm_value"]?.jsonPrimitive?.content.orEmpty()
+
+                    if (strictVenueMatch) {
+                        val junkOsmKeys = setOf(
+                            "office", "industrial", "landuse", "power", "man_made",
+                            "military", "telecom", "pipeline", "highway", "railway", "boundary"
+                        )
+                        val junkOsmVals = setOf(
+                            "residential", "house", "apartments", "yes", "bus_stop", "platform",
+                            "parking", "fuel", "atm", "toilets", "waste_basket", "post_box",
+                            "bench", "administrative", "postcode", "city", "country", "state", "county"
+                        )
+                        if (osmKey.lowercase(Locale.US) in junkOsmKeys && osmVal.lowercase(Locale.US) !in setOf("pedestrian", "station")) {
+                            continue
+                        }
+                        if (osmVal.lowercase(Locale.US) in junkOsmVals && osmKey.lowercase(Locale.US) != "tourism" && osmKey.lowercase(Locale.US) != "historic") {
+                            continue
+                        }
+                        if (!doesVenueNameMatchQuery(name, q, city)) {
+                            continue
+                        }
+                    }
 
                     val category = mapOsmToCategory(osmKey, osmVal, name)
                     val streetPart = "$house $street".trim()
@@ -411,6 +433,30 @@ object WorldPlacesService {
             }
         }
         spot
+    }
+
+    private fun doesVenueNameMatchQuery(osmName: String, fullQuery: String, osmCity: String): Boolean {
+        val stopTokens = setOf(
+            "the", "and", "for", "with", "from", "near", "into", "this", "that",
+            "city", "town", "best", "top", "visit", "follow", "save", "part", "day", "trip"
+        )
+        fun tokenize(s: String): List<String> =
+            s.lowercase(Locale.US)
+                .split(Regex("[^a-z0-9à-öø-ÿ]+"))
+                .filter { it.length >= 3 && it !in stopTokens && !it.equals(osmCity, true) }
+
+        val qTokens = tokenize(fullQuery)
+        val nTokens = tokenize(osmName)
+        if (qTokens.isEmpty() || nTokens.isEmpty()) return false
+
+        val matchedCount = qTokens.count { qt ->
+            nTokens.any { nt -> nt == qt || (qt.length >= 4 && (nt.startsWith(qt) || qt.startsWith(nt))) }
+        }
+        return when {
+            qTokens.size == 1 -> matchedCount >= 1 && osmName.length <= 42
+            qTokens.size == 2 -> matchedCount >= 1
+            else -> matchedCount >= 2 || (matchedCount.toDouble() / qTokens.size) >= 0.5
+        }
     }
 
     suspend fun fetchWeatherAndLocalIntel(

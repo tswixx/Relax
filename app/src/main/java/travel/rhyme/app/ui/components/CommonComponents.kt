@@ -247,6 +247,7 @@ fun RhymeScannerView(
     title: String,
     subtitle: String = "Extracting real places & coordinates...",
     isDoneExternal: Boolean? = null,
+    brandLogoRes: Int? = null,
     onFinished: () -> Unit = {}
 ) {
     var progress by remember { mutableFloatStateOf(0.08f) }
@@ -341,6 +342,23 @@ fun RhymeScannerView(
                             contentDescription = "Complete",
                             tint = Color.White,
                             modifier = Modifier.size(38.dp)
+                        )
+                    }
+                } else if (brandLogoRes != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(76.dp)
+                            .offset(y = (floatOffset * 0.45f).dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(RhymeColors.SurfaceElevated)
+                            .border(1.2.dp, RhymeColors.BorderSubtle, RoundedCornerShape(22.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(brandLogoRes),
+                            contentDescription = null,
+                            tint = Color.Unspecified,
+                            modifier = Modifier.size(44.dp)
                         )
                     }
                 } else {
