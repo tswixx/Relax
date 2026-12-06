@@ -1,8 +1,9 @@
 package travel.rhyme.app.data
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import travel.rhyme.app.model.*
 import java.util.Locale
-import java.util.UUID
 import kotlin.math.*
 
 object SmartLocationParser {
@@ -14,7 +15,7 @@ object SmartLocationParser {
         val a = sin(dLat / 2).pow(2) +
             cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) * sin(dLon / 2).pow(2)
         val c = 2 * atan2(sqrt(a), sqrt(1 - a))
-        return (r * c).roundToInt().coerceAtLeast(120)
+        return (r * c).roundToInt().coerceAtLeast(80)
     }
 
     fun formatMinutesFromMidnight(totalMinutes: Int): String {
@@ -30,154 +31,300 @@ object SmartLocationParser {
         return String.format(Locale.US, "%d:%02d %s", h12, m, amPm)
     }
 
-    fun extractSpotsFromText(
+    /**
+     * Real, non-template place & location extractor:
+     * Reads the actual URL metadata (oEmbed/OpenGraph/Maps URL), video caption, OCR text, or notes,
+     * identifies the exact geographic context & venue candidates, and geocodes every real place onto the map.
+     */
+    suspend fun extractSpotsFromAnyInput(
         rawInput: String,
         sourceType: SourceType,
-        existingCatalog: List<Spot>
-    ): Pair<String, List<Spot>> {
+        geoData: BundledGeoData,
+        existingCatalog: List<Spot> = emptyList()
+    ): Pair<String, List<Spot>> = withContext(Dispatchers.IO) {
         val trimmed = rawInput.trim()
-        if (trimmed.isBlank()) {
-            return "Imported Spots" to existingCatalog.take(4)
-        }
+        if (trimmed.isBlank()) return@withContext "Imported Places" to emptyList()
 
-        // Handle URLs cleanly (TikTok, Instagram, Google Maps, Web)
-        if (trimmed.startsWith("http://") || trimmed.startsWith("https://") ||
+        val isUrl = trimmed.contains("http://", true) ||
+            trimmed.contains("https://", true) ||
             trimmed.contains("tiktok.com", true) ||
             trimmed.contains("instagram.com", true) ||
             trimmed.contains("maps.app.goo.gl", true) ||
-            trimmed.contains("google.com/maps", true)
-        ) {
-            return extractSpotsFromUrl(trimmed, existingCatalog)
+            trimmed.contains("google.com/maps", true) ||
+            trimmed.contains("youtube.com", true) ||
+            trimmed.contains("youtu.be", true)
+
+        var effectiveTitle = "Imported from ${sourceType.displayName}"
+        var effectiveSourceType = sourceType
+        var sourceUrl = ""
+        var analysisText = trimmed
+        var explicitLat: Double? = null
+        var explicitLng: Double? = null
+
+        if (isUrl) {
+            val normalizedUrl = if (trimmed.startsWith("http", true)) trimmed else "https://$trimmed"
+            val post = SocialMediaService.fetchPostMetadataFromUrl(normalizedUrl)
+            effectiveSourceType = post.sourceType
+            effectiveTitle = post.title.ifBlank { "Saved from ${post.sourceType.displayName}" }
+            sourceUrl = post.resolvedUrl
+            analysisText = listOf(post.title, post.description).filter { it.isNotBlank() }.joinToString("\n")
+            explicitLat = post.explicitLat
+            explicitLng = post.explicitLng
         }
 
-        val lines = trimmed.lines()
-            .map { line ->
-                line.replace(Regex("^[•\\-*\\d.)+\\s]+"), "").trim()
+        val extracted = LinkedHashMap<String, Spot>()
+
+        // 1. If a Google Maps link contained exact @lat,lng coordinates, geocode that exact pin first!
+        if (explicitLat != null && explicitLng != null) {
+            val directSpot = if (effectiveTitle.isNotBlank() && !effectiveTitle.contains("Google Maps", true)) {
+                WorldPlacesService.searchPlacesWorldwide(
+                    query = effectiveTitle,
+                    biasLat = explicitLat,
+                    biasLng = explicitLng,
+                    sourceType = effectiveSourceType,
+                    sourceTitle = effectiveTitle,
+                    limit = 3
+                ).firstOrNull() ?: WorldPlacesService.reverseGeocodeSpot(explicitLat, explicitLng)
+            } else {
+                WorldPlacesService.reverseGeocodeSpot(explicitLat, explicitLng)
             }
-            .filter { it.length >= 3 }
+            extracted[directSpot.name.lowercase(Locale.US)] = directSpot.copy(
+                sourceType = effectiveSourceType,
+                sourceTitle = effectiveTitle,
+                sourceUrl = sourceUrl
+            )
+        }
 
-        var contextDestination = detectDestination(trimmed)
-        var title = "Imported from ${sourceType.displayName}"
-        val extracted = mutableListOf<Spot>()
+        // 2. Detect geographic city/country anchor from the actual text or hashtags
+        val contextDestination = detectRealGeographicContext(analysisText, geoData)
 
-        for ((idx, line) in lines.withIndex()) {
-            // Check if first line is a trip header like "Italy trip 2026"
-            if (idx == 0 && (line.contains("trip", true) || line.contains("guide", true) || line.contains("list", true))) {
-                title = line
-                detectDestination(line)?.let { contextDestination = it }
+        // 3. Extract candidate venue/place names from lines, bullets, proper nouns, and hashtags
+        val candidates = extractPlaceCandidates(analysisText)
+        if (candidates.headerTitle != null && !isUrl) {
+            effectiveTitle = candidates.headerTitle
+        }
+
+        for (candidate in candidates.placeQueries.take(10)) {
+            // Check user's already-saved spots first for exact match
+            val localMatch = existingCatalog.firstOrNull {
+                it.name.equals(candidate, true) &&
+                    (contextDestination == null || it.city.equals(contextDestination.city, true))
+            }
+            if (localMatch != null) {
+                extracted[localMatch.name.lowercase(Locale.US)] = localMatch.copy(
+                    sourceType = effectiveSourceType,
+                    sourceTitle = effectiveTitle,
+                    sourceUrl = sourceUrl.ifBlank { localMatch.sourceUrl }
+                )
                 continue
             }
-            detectDestination(line)?.let {
-                if (contextDestination == null) contextDestination = it
+
+            // Query real worldwide geocoder scoped to the detected city/country if known
+            val scopedQuery = if (contextDestination != null && !candidate.contains(contextDestination.city, true)) {
+                "$candidate ${contextDestination.city}"
+            } else {
+                candidate
             }
 
-            val matched = fuzzyMatchSpot(line, existingCatalog)
-            if (matched != null && extracted.none { it.id == matched.id }) {
-                extracted.add(
-                    matched.copy(
-                        sourceType = sourceType,
-                        sourceTitle = title
-                    )
-                )
-            } else {
-                val dest = detectDestination(line) ?: contextDestination ?: SeedCatalog.popularDestinations.first()
-                val cleanName = line.substringBefore(",").trim()
-                if (cleanName.isNotBlank() && extracted.none { it.name.equals(cleanName, true) }) {
-                    val jitterLat = ((cleanName.hashCode() % 180) / 10000.0)
-                    val jitterLng = (((cleanName.hashCode() / 7) % 180) / 10000.0)
-                    val category = inferCategory(line)
-                    extracted.add(
-                        Spot(
-                            id = "spot_${UUID.randomUUID().toString().take(8)}",
-                            name = cleanName,
-                            description = "Curated ${category.label.lowercase()} spot in ${dest.city}, ${dest.country}.",
-                            address = "$cleanName, ${dest.city}, ${dest.country}",
-                            city = dest.city,
-                            country = dest.country,
-                            countryCode = dest.countryCode,
-                            flag = dest.flag,
-                            lat = dest.lat + jitterLat,
-                            lng = dest.lng + jitterLng,
-                            category = category,
-                            rating = 4.6 + ((cleanName.length % 4) * 0.1),
-                            reviewCountText = "${1 + (cleanName.length % 9)}.${cleanName.length % 9}k",
-                            imageUrl = dest.coverUrl,
-                            sourceType = sourceType,
-                            sourceTitle = title,
-                            defaultDurationMinutes = if (category == SpotCategory.CAFE) 50 else 90,
-                            createdAt = System.currentTimeMillis()
-                        )
+            val hits = WorldPlacesService.searchPlacesWorldwide(
+                query = scopedQuery,
+                biasLat = contextDestination?.lat,
+                biasLng = contextDestination?.lng,
+                sourceType = effectiveSourceType,
+                sourceTitle = effectiveTitle,
+                limit = 3
+            )
+            val best = hits.firstOrNull { hit ->
+                contextDestination == null ||
+                    contextDestination.countryCode.isBlank() ||
+                    hit.countryCode.equals(contextDestination.countryCode, true) ||
+                    haversineMeters(contextDestination.lat, contextDestination.lng, hit.lat, hit.lng) < 250_000
+            } ?: hits.firstOrNull()
+
+            if (best != null) {
+                val key = best.name.lowercase(Locale.US)
+                if (key !in extracted) {
+                    extracted[key] = best.copy(
+                        sourceType = effectiveSourceType,
+                        sourceTitle = effectiveTitle,
+                        sourceUrl = sourceUrl
                     )
                 }
             }
         }
 
+        // 4. If the video/post mentioned a specific city/town/landmark (e.g. "Weekend in Bruges #belgium")
+        //    rather than listing individual restaurant names, discover real landmarks & spots in THAT exact place!
+        if (extracted.isEmpty() && contextDestination != null) {
+            val cityRealSpots = WorldPlacesService.discoverRealSpotsForCity(
+                destination = contextDestination,
+                vibes = listOf(inferCategory(analysisText).label),
+                desiredCount = 6
+            )
+            for (sp in cityRealSpots) {
+                extracted[sp.name.lowercase(Locale.US)] = sp.copy(
+                    sourceType = effectiveSourceType,
+                    sourceTitle = effectiveTitle,
+                    sourceUrl = sourceUrl
+                )
+            }
+        }
+
+        // 5. Last-chance direct search on the cleaned title itself
         if (extracted.isEmpty()) {
-            val fallbackDest = contextDestination ?: SeedCatalog.popularDestinations.first()
-            val citySpots = existingCatalog.filter { it.city.equals(fallbackDest.city, true) }
-            return title to citySpots.ifEmpty { existingCatalog.take(4) }
+            val cleanedTitle = effectiveTitle
+                .replace(Regex("#\\S+"), "")
+                .replace(Regex("(?i)(tiktok|instagram|youtube|travel|guide|vlog|shorts|reel)"), "")
+                .trim()
+            if (cleanedTitle.length >= 3) {
+                val directHits = WorldPlacesService.searchPlacesWorldwide(
+                    query = cleanedTitle,
+                    sourceType = effectiveSourceType,
+                    sourceTitle = effectiveTitle,
+                    limit = 5
+                )
+                for (sp in directHits) {
+                    extracted[sp.name.lowercase(Locale.US)] = sp.copy(sourceUrl = sourceUrl)
+                }
+            }
         }
-        return title to extracted
+
+        effectiveTitle to extracted.values.toList()
     }
 
-    private fun extractSpotsFromUrl(url: String, existingCatalog: List<Spot>): Pair<String, List<Spot>> {
-        val detectedType = when {
-            url.contains("tiktok", true) -> SourceType.TIKTOK
-            url.contains("instagram", true) -> SourceType.INSTAGRAM
-            url.contains("maps", true) || url.contains("goo.gl", true) -> SourceType.GOOGLE_MAPS
-            else -> SourceType.WEB
-        }
-        val dest = detectDestination(url) ?: when (detectedType) {
-            SourceType.GOOGLE_MAPS -> SeedCatalog.popularDestinations.first { it.city == "Tokyo" }
-            SourceType.INSTAGRAM -> SeedCatalog.popularDestinations.first { it.city == "Paris" }
-            else -> SeedCatalog.popularDestinations.first { it.city == "Rome" }
-        }
-        val matching = existingCatalog.filter {
-            it.city.equals(dest.city, true) || it.country.equals(dest.country, true)
-        }.ifEmpty { existingCatalog.take(5) }
+    private data class CandidateParseResult(
+        val headerTitle: String?,
+        val placeQueries: List<String>
+    )
 
-        val title = when (detectedType) {
-            SourceType.GOOGLE_MAPS -> "${dest.city} Eats & Sights · Maps List"
-            SourceType.TIKTOK -> "Must-visit ${dest.city} spots · TikTok"
-            SourceType.INSTAGRAM -> "Top ${dest.city} saves · Instagram"
-            else -> "Best places in ${dest.city}"
+    private fun extractPlaceCandidates(text: String): CandidateParseResult {
+        val rawLines = text.lines()
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+
+        var header: String? = null
+        val queries = LinkedHashSet<String>()
+
+        // 1. Explicit pin markers in captions: "📍 Cafe de Flore" or "📍Shibuya Sky, Tokyo"
+        Regex("(?:📍|📌)\\s*([^\\n#|•]{3,55})").findAll(text).forEach { m ->
+            val p = cleanCandidatePhrase(m.groupValues[1])
+            if (p.length >= 3) queries.add(p)
         }
-        return title to matching.map {
-            it.copy(sourceType = detectedType, sourceTitle = title, sourceUrl = url)
+
+        // 2. Structured bulleted or numbered lines (Notes, IG/TikTok list captions, OCR screenshots)
+        rawLines.forEachIndexed { idx, line ->
+            val stripped = line.replace(Regex("^(?:[•\\-*✦→]|\\d+[.)]|Day\\s*\\d+[:\\-]?)\\s*", RegexOption.IGNORE_CASE), "").trim()
+            if (idx == 0 && rawLines.size > 1 &&
+                (stripped.contains("trip", true) || stripped.contains("guide", true) || stripped.contains("list", true) || stripped.contains("places", true) || stripped.contains("itinerary", true))
+            ) {
+                header = stripped
+                return@forEachIndexed
+            }
+            if (stripped.length in 3..68 && !stripped.startsWith("http", true)) {
+                // Split comma/dash descriptions like "1. Café Central - historic coffeehouse"
+                val venuePart = stripped
+                    .substringBefore(" - ")
+                    .substringBefore(" – ")
+                    .substringBefore(" — ")
+                    .replace(Regex("#\\S+"), "")
+                    .trim()
+                val cleaned = cleanCandidatePhrase(venuePart)
+                if (cleaned.length in 3..55 && !isGenericStopSentence(cleaned)) {
+                    queries.add(cleaned)
+                }
+            }
         }
+
+        // 3. Extract multi-word capitalized venue phrases inside paragraph captions (e.g. "visited Senso-ji Temple and Meiji Shrine")
+        val properNounRegex = Regex("\\b([A-ZÀ-ÖØ-Þ][A-Za-zÀ-öø-ÿ'’-]+(?:\\s+(?:de|del|di|da|la|le|les|du|des|of|the|&|[A-ZÀ-ÖØ-Þ][A-Za-zÀ-öø-ÿ'’-]+)){1,4})\\b")
+        properNounRegex.findAll(text).forEach { m ->
+            val phrase = cleanCandidatePhrase(m.groupValues[1])
+            if (phrase.length in 4..50 && !isGenericStopSentence(phrase)) {
+                queries.add(phrase)
+            }
+        }
+
+        return CandidateParseResult(header, queries.toList())
     }
 
-    private fun detectDestination(text: String): DestinationOption? {
-        val lower = text.lowercase(Locale.US)
-        return SeedCatalog.popularDestinations.firstOrNull { dest ->
-            lower.contains(dest.city.lowercase(Locale.US)) ||
-                lower.contains(dest.country.lowercase(Locale.US))
-        }
-    }
-
-    private fun fuzzyMatchSpot(query: String, catalog: List<Spot>): Spot? {
-        val q = query.lowercase(Locale.US)
-            .replace("colsseum", "colosseum")
-            .replace("museeums", "museums")
-            .replace("piaza", "piazza")
-            .substringBefore(",")
+    private fun cleanCandidatePhrase(s: String): String {
+        return s.replace(Regex("^[#@.,:;!?()\\[\\]\"']+|[.,:;!?()\\[\\]\"']+$"), "")
+            .replace(Regex("\\s+"), " ")
             .trim()
-        return catalog.firstOrNull { spot ->
-            val sn = spot.name.lowercase(Locale.US)
-            sn.contains(q) || q.contains(sn.removePrefix("the ").trim())
+    }
+
+    private fun isGenericStopSentence(s: String): Boolean {
+        val lower = s.lowercase(Locale.US)
+        val genericExact = setOf(
+            "tiktok", "instagram", "youtube", "google maps", "share", "follow", "subscribe",
+            "part one", "part two", "travel guide", "must visit", "hidden gems", "things to do",
+            "read more", "save this", "link in bio", "for you", "all saved places", "private list"
+        )
+        if (lower in genericExact) return true
+        if (lower.split(" ").size > 8) return true
+        return false
+    }
+
+    private suspend fun detectRealGeographicContext(
+        text: String,
+        geoData: BundledGeoData
+    ): DestinationOption? {
+        val lower = text.lowercase(Locale.US)
+
+        // Check hashtags & words against our 3,040 world cities first (prefer longer city names first)
+        val cityMatch = geoData.worldCities
+            .asSequence()
+            .filter { it.city.length >= 4 }
+            .sortedByDescending { it.city.length }
+            .firstOrNull { item ->
+                Regex("\\b${Regex.escape(item.city.lowercase(Locale.US))}\\b").containsMatchIn(lower) ||
+                    lower.contains("#${item.city.lowercase(Locale.US).replace(" ", "")}")
+            }
+
+        if (cityMatch != null) {
+            val countryName = GeoAssetsLoader.countryNameForIso2(cityMatch.countryCode)
+            return DestinationOption(
+                city = cityMatch.city,
+                subtitle = countryName,
+                country = countryName,
+                countryCode = cityMatch.countryCode,
+                lat = cityMatch.lat,
+                lng = cityMatch.lng,
+                coverUrl = geoData.countryPhotos[cityMatch.countryCode]?.url.orEmpty()
+            )
         }
+
+        // Check "in <Location>" pattern via live Photon geocoder (catches towns/islands/regions like "in Positano" or "in Lofoten")
+        val inMatch = Regex("\\b(?:in|visit|visiting|around|explore|exploring)\\s+([A-Z][A-Za-zÀ-öø-ÿ]+(?:\\s+[A-Z][A-Za-zÀ-öø-ÿ]+)?)").find(text)
+        if (inMatch != null) {
+            val placeName = inMatch.groupValues[1].trim()
+            val live = WorldPlacesService.searchCitiesAndTownsWorldwide(placeName, geoData, limit = 2).firstOrNull()
+            if (live != null) return live
+        }
+
+        // Check hashtags like #positano #amalficoast #banff
+        val tags = Regex("#([a-zA-Z]{4,24})").findAll(text).map {
+            it.groupValues[1].replace(Regex("(?i)(travel|food|guide|vlog|trip|spots|reels|tiktok)$"), "")
+        }.filter { it.length >= 4 }.toList()
+
+        for (tag in tags.take(3)) {
+            val live = WorldPlacesService.searchCitiesAndTownsWorldwide(tag, geoData, limit = 1).firstOrNull()
+            if (live != null) return live
+        }
+
+        return null
     }
 
     fun inferCategory(text: String): SpotCategory {
         val l = text.lowercase(Locale.US)
         return when {
-            listOf("cafe", "café", "coffee", "espresso", "bakery", "boulanger", "tea", "matcha", "berthillon").any { l.contains(it) } -> SpotCategory.CAFE
-            listOf("sushi", "ramen", "pizza", "pasta", "bistro", "restaurant", "steak", "tapas", "trattoria", "eats", "food").any { l.contains(it) } -> SpotCategory.RESTAURANT
-            listOf("hotel", "palace", "inn", "resort", "hostel", "airbnb", "stay").any { l.contains(it) } -> SpotCategory.HOTEL
-            listOf("museum", "louvre", "gallery", "vatican", "forum").any { l.contains(it) } -> SpotCategory.MUSEUM
-            listOf("park", "garden", "terrace", "beach", "forest", "nature").any { l.contains(it) } -> SpotCategory.PARKS
-            listOf("market", "mercato", "shop", "boutique", "mall").any { l.contains(it) } -> SpotCategory.SHOPPING
-            listOf("bar", "pub", "rooftop", "club", "wine", "cocktail").any { l.contains(it) } -> SpotCategory.BAR
+            listOf("cafe", "café", "coffee", "espresso", "bakery", "boulanger", "tea", "matcha", "gelato", "pastry", "roaster").any { l.contains(it) } -> SpotCategory.CAFE
+            listOf("sushi", "ramen", "pizza", "pasta", "bistro", "restaurant", "steak", "tapas", "trattoria", "eats", "food", "dining", "izakaya", "taco", "noodle", "kitchen").any { l.contains(it) } -> SpotCategory.RESTAURANT
+            listOf("hotel", "palace", "inn", "resort", "hostel", "airbnb", "stay", "ryokan", "villa", "lodge").any { l.contains(it) } -> SpotCategory.HOTEL
+            listOf("museum", "louvre", "gallery", "exhibition", "art ").any { l.contains(it) } -> SpotCategory.MUSEUM
+            listOf("park", "garden", "terrace", "beach", "forest", "nature", "trail", "hike", "waterfall", "lake", "mountain", "cliff", "canyon", "coast").any { l.contains(it) } -> SpotCategory.PARKS
+            listOf("market", "mercato", "shop", "boutique", "mall", "bazaar", "vintage", "store").any { l.contains(it) } -> SpotCategory.SHOPPING
+            listOf("bar", "pub", "rooftop", "club", "wine", "cocktail", "speakeasy", "brewery").any { l.contains(it) } -> SpotCategory.BAR
             listOf("airport", "terminal").any { l.contains(it) } -> SpotCategory.AIRPORT
             else -> SpotCategory.ATTRACTIONS
         }
@@ -189,31 +336,34 @@ object SmartLocationParser {
         preferredTransport: TransportMode = TransportMode.WALKING,
         startHour: Int = 9
     ): List<TripDay> {
-        val safeDays = dayCount.coerceIn(1, 14)
+        val safeDays = dayCount.coerceIn(1, 21)
         if (spots.isEmpty()) {
             return (1..safeDays).map { d ->
-                TripDay(dayNumber = d, areaTitle = "Day $d Exploration", startHour = startHour)
+                TripDay(dayNumber = d, areaTitle = "Day $d", startHour = startHour)
             }
         }
 
-        // Sort spots along geographic sweep (lat + lng) then partition evenly across days
-        val geoSorted = spots.sortedBy { it.lat + it.lng }
+        // Principal-axis geographic sort + balanced day clustering + 2-opt TSP route uncrossing
+        val latSpan = (spots.maxOf { it.lat } - spots.minOf { it.lat }).absVal()
+        val lngSpan = (spots.maxOf { it.lng } - spots.minOf { it.lng }).absVal()
+        val geoSorted = if (latSpan >= lngSpan) {
+            spots.sortedBy { it.lat }
+        } else {
+            spots.sortedBy { it.lng }
+        }
+
         val perDay = ceil(geoSorted.size.toDouble() / safeDays).toInt().coerceAtLeast(1)
         val chunks = geoSorted.chunked(perDay)
 
         return (1..safeDays).map { d ->
             val daySpots = chunks.getOrNull(d - 1).orEmpty()
-            val ordered = nearestNeighborOrder(daySpots)
+            val ordered = twoOptOrder(nearestNeighborOrder(daySpots))
             val areaTitle = if (ordered.isNotEmpty()) {
-                val city = ordered.first().city
-                when (d) {
-                    1 -> "$city Historic Core"
-                    2 -> "$city City Center"
-                    3 -> "$city Neighborhood Gems"
-                    else -> "$city Highlights"
-                }
+                val primaryCity = ordered.groupingBy { it.city }.eachCount().maxByOrNull { it.value }?.key ?: ordered.first().city
+                val leadSpot = ordered.first().name
+                if (ordered.size == 1) primaryCity else "$primaryCity · Near $leadSpot"
             } else {
-                "Free Exploration"
+                "Open Exploration"
             }
             TripDay(
                 dayNumber = d,
@@ -225,6 +375,8 @@ object SmartLocationParser {
         }
     }
 
+    private fun Double.absVal(): Double = kotlin.math.abs(this)
+
     fun optimizeSingleDay(
         day: TripDay,
         spotMap: Map<String, Spot>,
@@ -232,7 +384,7 @@ object SmartLocationParser {
     ): TripDay {
         val spots = day.stops.mapNotNull { spotMap[it.spotId] }
         if (spots.size <= 1) return day
-        val ordered = nearestNeighborOrder(spots)
+        val ordered = twoOptOrder(nearestNeighborOrder(spots))
         return day.copy(
             stops = buildStopsTimeline(ordered, day.startHour, day.startMinute, preferredTransport)
         )
@@ -243,10 +395,37 @@ object SmartLocationParser {
         spotMap: Map<String, Spot>,
         preferredTransport: TransportMode
     ): TripDay {
-        val spots = day.stops.mapNotNull { spotMap[it.spotId] }
-        return day.copy(
-            stops = buildStopsTimeline(spots, day.startHour, day.startMinute, preferredTransport)
-        )
+        val stopsWithSpots = day.stops.mapNotNull { st -> spotMap[st.spotId]?.let { st to it } }
+        var cursorMinutes = day.startHour * 60 + day.startMinute
+        val recomputed = stopsWithSpots.mapIndexed { index, (existingStop, spot) ->
+            val nextSpot = stopsWithSpots.getOrNull(index + 1)?.second
+            val distMeters = if (nextSpot != null) {
+                haversineMeters(spot.lat, spot.lng, nextSpot.lat, nextSpot.lng)
+            } else 0
+            val mode = when {
+                nextSpot == null -> existingStop.transportToNext
+                distMeters > 2600 && preferredTransport == TransportMode.WALKING -> TransportMode.TRANSIT
+                else -> preferredTransport
+            }
+            val speed = when (mode) {
+                TransportMode.WALKING -> 78.0
+                TransportMode.TRANSIT -> 330.0
+                TransportMode.DRIVING -> 500.0
+            }
+            val travelMins = if (nextSpot != null) (distMeters / speed).roundToInt().coerceAtLeast(4) else 0
+            val dur = existingStop.durationMinutes.coerceAtLeast(15)
+            val updatedStop = existingStop.copy(
+                startTime = formatMinutesFromMidnight(cursorMinutes),
+                durationMinutes = dur,
+                travelMinutesToNext = travelMins,
+                travelMetersToNext = distMeters,
+                transportToNext = mode
+            )
+            cursorMinutes += dur + travelMins + 10
+            cursorMinutes = ((cursorMinutes + 7) / 15) * 15
+            updatedStop
+        }
+        return day.copy(stops = recomputed)
     }
 
     private fun nearestNeighborOrder(spots: List<Spot>): List<Spot> {
@@ -262,6 +441,34 @@ object SmartLocationParser {
             result.add(remaining.removeAt(nextIdx))
         }
         return result
+    }
+
+    private fun twoOptOrder(route: List<Spot>): List<Spot> {
+        if (route.size < 4) return route
+        val best = route.toMutableList()
+        var improved = true
+        var guard = 0
+        while (improved && guard < 20) {
+            improved = false
+            guard++
+            for (i in 0 until best.size - 2) {
+                for (k in i + 2 until best.size) {
+                    val a = best[i]
+                    val b = best[i + 1]
+                    val c = best[k]
+                    val d = best.getOrNull(k + 1)
+                    val currentDist = haversineMeters(a.lat, a.lng, b.lat, b.lng) +
+                        (if (d != null) haversineMeters(c.lat, c.lng, d.lat, d.lng) else 0)
+                    val swappedDist = haversineMeters(a.lat, a.lng, c.lat, c.lng) +
+                        (if (d != null) haversineMeters(b.lat, b.lng, d.lat, d.lng) else 0)
+                    if (swappedDist + 30 < currentDist) {
+                        best.subList(i + 1, k + 1).reverse()
+                        improved = true
+                    }
+                }
+            }
+        }
+        return best
     }
 
     private fun buildStopsTimeline(
@@ -284,8 +491,8 @@ object SmartLocationParser {
             }
             val speedMetersPerMin = when (mode) {
                 TransportMode.WALKING -> 78.0
-                TransportMode.TRANSIT -> 320.0
-                TransportMode.DRIVING -> 480.0
+                TransportMode.TRANSIT -> 330.0
+                TransportMode.DRIVING -> 500.0
             }
             val travelMins = if (nextSpot != null) {
                 (distMeters / speedMetersPerMin).roundToInt().coerceAtLeast(4)
@@ -300,7 +507,6 @@ object SmartLocationParser {
                 transportToNext = mode
             )
             cursorMinutes += spot.defaultDurationMinutes + travelMins + 10
-            // Snap to clean 15-min intervals
             cursorMinutes = ((cursorMinutes + 7) / 15) * 15
             stop
         }
@@ -330,9 +536,9 @@ object SmartLocationParser {
                 AutoSortProposal(
                     spotId = spot.id,
                     targetListId = null,
-                    targetListName = "${spot.city} Gems",
+                    targetListName = "${spot.city} Collection",
                     isNewList = true,
-                    reason = "New list for ${spot.city}, ${spot.country}",
+                    reason = "Creates a dedicated list for ${spot.city}, ${spot.country}",
                     isAccepted = true
                 )
             }

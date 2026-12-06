@@ -1,6 +1,7 @@
 package travel.rhyme.app.ui.screens
 
-import androidx.compose.animation.AnimatedContent
+import androidx.annotation.DrawableRes
+import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -8,7 +9,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -17,7 +17,6 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
@@ -26,8 +25,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import travel.rhyme.app.R
-import travel.rhyme.app.ui.components.RawVideoGuidePlayer
-import travel.rhyme.app.ui.components.RhymePrimaryPillButton
+import travel.rhyme.app.ui.components.*
 import travel.rhyme.app.ui.theme.CaveatFamily
 import travel.rhyme.app.ui.theme.RhymeColors
 import travel.rhyme.app.ui.theme.SignatureFamily
@@ -52,14 +50,13 @@ fun OnboardingScreen(
             .fillMaxSize()
             .background(RhymeColors.LaunchBackground)
     ) {
-        // Subtle map texture from OnboardingKit loader_map.png
         Image(
             painter = painterResource(R.drawable.loader_map),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier
                 .fillMaxSize()
-                .alpha(0.28f)
+                .alpha(if (RhymeColors.isDark) 0.08f else 0.28f)
         )
 
         Column(
@@ -70,7 +67,6 @@ fun OnboardingScreen(
                 .padding(horizontal = 24.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Top bar: Back + Progress pills + Skip
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -82,7 +78,7 @@ fun OnboardingScreen(
                         modifier = Modifier
                             .size(38.dp)
                             .clip(CircleShape)
-                            .background(Color.White)
+                            .background(RhymeColors.SurfaceWhite)
                     ) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = RhymeColors.InkPrimary)
                     }
@@ -92,12 +88,17 @@ fun OnboardingScreen(
 
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     repeat(4) { idx ->
+                        val width by animateDpAsState(
+                            targetValue = if (idx == step) 28.dp else 12.dp,
+                            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                            label = "dotW"
+                        )
                         Box(
                             modifier = Modifier
                                 .height(5.dp)
-                                .width(if (idx == step) 28.dp else 12.dp)
+                                .width(width)
                                 .clip(CircleShape)
-                                .background(if (idx <= step) RhymeColors.RhymeBlue else Color(0xFFDADCE0))
+                                .background(if (idx <= step) RhymeColors.RhymeBlue else RhymeColors.BorderSubtle)
                         )
                     }
                 }
@@ -111,12 +112,16 @@ fun OnboardingScreen(
 
             AnimatedContent(
                 targetState = step,
+                transitionSpec = {
+                    (fadeIn(tween(260)) + slideInHorizontally(spring(dampingRatio = 0.8f)) { it / 3 }) togetherWith
+                        (fadeOut(tween(180)) + slideOutHorizontally { -it / 4 })
+                },
                 modifier = Modifier.weight(1f),
                 label = "onboardingStep"
             ) { currentStep ->
                 when (currentStep) {
                     0 -> OnboardingHeroStep(bobOffset = bob)
-                    1 -> OnboardingImportDemoStep()
+                    1 -> OnboardingWorkflowShowcaseStep()
                     2 -> OnboardingVibeQuizStep(
                         selectedVibes = selectedVibes,
                         onToggle = { vibe ->
@@ -134,13 +139,17 @@ fun OnboardingScreen(
                     0 -> "Get Started"
                     1 -> "Continue"
                     2 -> "Save Preferences"
-                    else -> "Let's go"
+                    else -> "Enter Relax"
                 },
                 backgroundColor = if (step == 3) RhymeColors.RhymeBlue else RhymeColors.DarkPill,
                 onClick = {
                     if (step < 3) step++ else onFinishOnboarding(selectedVibes.toList())
                 },
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bouncyClickable(onClick = {
+                        if (step < 3) step++ else onFinishOnboarding(selectedVibes.toList())
+                    })
             )
         }
     }
@@ -153,11 +162,10 @@ private fun OnboardingHeroStep(bobOffset: Float) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        // Floating 3D OnboardingKit icons around Rhyme App Icon
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(260.dp),
+                .height(250.dp),
             contentAlignment = Alignment.Center
         ) {
             Image(
@@ -197,30 +205,24 @@ private fun OnboardingHeroStep(bobOffset: Float) {
                     .size(68.dp)
             )
 
-            // Center Rhyme Icon card
             Image(
-                painter = painterResource(R.drawable.rhyme_icon),
-                contentDescription = "Rhyme",
+                painter = painterResource(R.drawable.relax_icon),
+                contentDescription = "Relax",
                 modifier = Modifier
-                    .size(116.dp)
+                    .size(114.dp)
                     .shadow(20.dp, RoundedCornerShape(28.dp))
                     .clip(RoundedCornerShape(28.dp))
             )
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
-        Icon(
-            painter = painterResource(R.drawable.ic_rhyme_wordmark),
-            contentDescription = "rhyme",
-            tint = RhymeColors.InkPrimary,
-            modifier = Modifier.height(32.dp)
-        )
+        RelaxWordmark(fontSize = 32.sp)
 
-        Spacer(modifier = Modifier.height(18.dp))
+        Spacer(modifier = Modifier.height(16.dp))
 
         Text(
-            text = "All your spots,\nAll in one place.",
+            text = "You save the spots.\nWe'll handle the rest.",
             style = MaterialTheme.typography.displayMedium,
             color = RhymeColors.InkPrimary,
             textAlign = TextAlign.Center
@@ -229,20 +231,19 @@ private fun OnboardingHeroStep(bobOffset: Float) {
         Spacer(modifier = Modifier.height(12.dp))
 
         Text(
-            text = "Save places from TikTok, Instagram, Google Maps, screenshots & notes — then turn them into walkable day-by-day trips.",
+            text = "Import real locations from TikTok, Instagram, Google Maps, screenshots & notes — mapped worldwide and organized into walkable itineraries.",
             style = MaterialTheme.typography.bodyLarge,
             color = RhymeColors.InkSecondary,
             textAlign = TextAlign.Center,
-            modifier = Modifier.padding(horizontal = 12.dp)
+            modifier = Modifier.padding(horizontal = 10.dp)
         )
 
         Spacer(modifier = Modifier.height(22.dp))
 
-        // 1M+ Users Laurel Wreath Badge
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(20.dp))
-                .background(Color.White)
+                .background(RhymeColors.SurfaceWhite)
                 .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(20.dp))
                 .padding(horizontal = 16.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -255,7 +256,7 @@ private fun OnboardingHeroStep(bobOffset: Float) {
                 modifier = Modifier.size(20.dp)
             )
             Text(
-                text = "1M+ Rhyme Travellers",
+                text = "Built for Real Travellers · Every City Worldwide",
                 style = MaterialTheme.typography.labelLarge,
                 color = RhymeColors.InkPrimary
             )
@@ -264,46 +265,70 @@ private fun OnboardingHeroStep(bobOffset: Float) {
 }
 
 @Composable
-private fun OnboardingImportDemoStep() {
+private fun OnboardingWorkflowShowcaseStep() {
+    val steps = listOf(
+        Triple(R.drawable.ic_import_url, "1. Share Any Video, Link or Screenshot", "Relax reads real video captions, Maps URLs, and screenshot OCR to verify exact venues."),
+        Triple(R.drawable.ic_passport_globe, "2. Pin Every City & Town on Earth", "Explore crisp Retina HD street maps and spin your 3D Travel Globe across 242 countries."),
+        Triple(R.drawable.ic_optimize_trip, "3. Smart AI Routes & Live Countdowns", "2-opt route ordering eliminates backtracking, with Home Screen departure & going-home widgets.")
+    )
+
     Column(
         modifier = Modifier.fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth(0.78f)
-                .height(300.dp)
-                .shadow(18.dp, RoundedCornerShape(28.dp))
-                .clip(RoundedCornerShape(28.dp))
-                .background(Color.White)
-                .border(3.dp, Color.White, RoundedCornerShape(28.dp))
-        ) {
-            RawVideoGuidePlayer(
-                rawResId = R.raw.slider_4,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-
-        Spacer(modifier = Modifier.height(24.dp))
-
         Text(
-            text = "Save the spots.\nWe'll plan the trip.",
+            text = "From scroll to suitcase\nin minutes.",
             style = MaterialTheme.typography.displayMedium,
             color = RhymeColors.InkPrimary,
             textAlign = TextAlign.Center
         )
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(22.dp))
 
-        Text(
-            text = "Share any link, paste a note, or scan screenshots. Rhyme pins every spot on your map automatically.",
-            style = MaterialTheme.typography.bodyLarge,
-            color = RhymeColors.InkSecondary,
-            textAlign = TextAlign.Center
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            steps.forEach { (iconRes, title, body) ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .shadow(8.dp, RoundedCornerShape(22.dp), ambientColor = Color(0x12000000))
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(RhymeColors.SurfaceWhite)
+                        .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(22.dp))
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(RhymeColors.RhymeBlueSoft),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(iconRes),
+                            contentDescription = null,
+                            tint = Color.Unspecified,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(title, style = MaterialTheme.typography.titleSmall, color = RhymeColors.InkPrimary)
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(body, style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)
+                    }
+                }
+            }
+        }
     }
 }
+
+private data class VibeOption(
+    val key: String,
+    val title: String,
+    @DrawableRes val iconRes: Int
+)
 
 @Composable
 private fun OnboardingVibeQuizStep(
@@ -311,12 +336,12 @@ private fun OnboardingVibeQuizStep(
     onToggle: (String) -> Unit
 ) {
     val options = listOf(
-        "Popular" to "🔥 Iconic landmarks",
-        "Foodie" to "🍝 Local cafés & dining",
-        "Hidden Gems" to "💎 Secret local spots",
-        "Museums" to "🏛️ Art & architecture",
-        "Nature" to "🌿 Parks & viewpoints",
-        "Shopping" to "🛍️ Markets & boutiques"
+        VibeOption("Popular", "Iconic landmarks", R.drawable.ic_flame_orange),
+        VibeOption("Foodie", "Local cafés & dining", R.drawable.ic_vibe_food),
+        VibeOption("Hidden Gems", "Neighborhood secrets", R.drawable.ic_vibe_gem),
+        VibeOption("Museums", "Art & architecture", R.drawable.ic_vibe_museum),
+        VibeOption("Nature", "Parks & viewpoints", R.drawable.ic_vibe_nature),
+        VibeOption("Shopping", "Markets & boutiques", R.drawable.ic_cat_shopping)
     )
 
     Column(
@@ -329,18 +354,18 @@ private fun OnboardingVibeQuizStep(
         Image(
             painter = painterResource(R.drawable.flow3d_map),
             contentDescription = null,
-            modifier = Modifier.size(80.dp)
+            modifier = Modifier.size(76.dp)
         )
         Spacer(modifier = Modifier.height(14.dp))
         Text(
-            text = "That's the magic,\nTrips that feel like you.",
+            text = "Trips shaped around\nhow you travel.",
             style = MaterialTheme.typography.headlineLarge,
             textAlign = TextAlign.Center,
             color = RhymeColors.InkPrimary
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "What do you love discovering when you travel?",
+            text = "Choose what Relax's AI assistant should prioritize.",
             style = MaterialTheme.typography.bodyLarge,
             color = RhymeColors.InkSecondary,
             textAlign = TextAlign.Center
@@ -353,32 +378,40 @@ private fun OnboardingVibeQuizStep(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    rowItems.forEach { (key, label) ->
-                        val isSelected = key in selectedVibes
-                        Box(
+                    rowItems.forEach { opt ->
+                        val isSelected = opt.key in selectedVibes
+                        Row(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(18.dp))
-                                .background(if (isSelected) RhymeColors.RhymeBlueSoft else Color.White)
+                                .background(if (isSelected) RhymeColors.RhymeBlueSoft else RhymeColors.SurfaceWhite)
                                 .border(
                                     width = if (isSelected) 2.dp else 1.dp,
                                     color = if (isSelected) RhymeColors.RhymeBlue else RhymeColors.BorderSubtle,
                                     shape = RoundedCornerShape(18.dp)
                                 )
-                                .clickable { onToggle(key) }
-                                .padding(horizontal = 14.dp, vertical = 16.dp)
+                                .bouncyClickable(haptic = true) { onToggle(opt.key) }
+                                .padding(horizontal = 14.dp, vertical = 15.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
+                            Icon(
+                                painter = painterResource(opt.iconRes),
+                                contentDescription = null,
+                                tint = Color.Unspecified,
+                                modifier = Modifier.size(22.dp)
+                            )
                             Column {
                                 Text(
-                                    text = label,
+                                    text = opt.key,
                                     style = MaterialTheme.typography.titleSmall,
                                     color = RhymeColors.InkPrimary
                                 )
-                                Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = if (isSelected) "Added to AI memory" else "Tap to add",
+                                    text = opt.title,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = if (isSelected) RhymeColors.RhymeBlueDark else RhymeColors.InkTertiary
+                                    color = RhymeColors.InkSecondary,
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -396,13 +429,12 @@ private fun OnboardingPassportKeepsakeStep() {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        // Passport Keepsake Card using stamp_photo.jpg & Signature.ttf from OnboardingKit
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .shadow(20.dp, RoundedCornerShape(26.dp))
                 .clip(RoundedCornerShape(26.dp))
-                .background(Color.White)
+                .background(RhymeColors.SurfaceWhite)
                 .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(26.dp))
                 .padding(20.dp)
         ) {
@@ -412,7 +444,7 @@ private fun OnboardingPassportKeepsakeStep() {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "RHYME TRAVEL PASS",
+                    text = "RELAX TRAVEL PASS",
                     style = MaterialTheme.typography.labelSmall,
                     color = RhymeColors.RhymeBlue,
                     fontWeight = FontWeight.Bold
@@ -424,7 +456,7 @@ private fun OnboardingPassportKeepsakeStep() {
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
                     Text(
-                        text = "APPROVED · 2026",
+                        text = "READY TO ROAM",
                         style = MaterialTheme.typography.labelSmall,
                         color = RhymeColors.RhymeBlue
                     )
@@ -446,7 +478,7 @@ private fun OnboardingPassportKeepsakeStep() {
             Spacer(modifier = Modifier.height(16.dp))
 
             Text(
-                text = "\"We sincerely hope that Rhyme makes your trip planning easier and more enjoyable.\"",
+                text = "\"We sincerely hope that Relax makes every journey calmer, smarter, and effortlessly yours.\"",
                 fontFamily = CaveatFamily,
                 fontSize = 22.sp,
                 lineHeight = 26.sp,
@@ -462,21 +494,23 @@ private fun OnboardingPassportKeepsakeStep() {
             ) {
                 Column {
                     Text(
-                        text = "Signed, Rhyme Team",
+                        text = "Signed, Relax Team",
                         style = MaterialTheme.typography.labelMedium,
                         color = RhymeColors.InkSecondary
                     )
                     Text(
-                        text = "Rhyme Team",
+                        text = "Relax Team",
                         fontFamily = SignatureFamily,
                         fontSize = 24.sp,
                         color = RhymeColors.RhymeBlueDark
                     )
                 }
                 Image(
-                    painter = painterResource(R.drawable.logo_sticker),
+                    painter = painterResource(R.drawable.relax_icon),
                     contentDescription = null,
-                    modifier = Modifier.size(48.dp)
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
                 )
             }
         }
@@ -484,13 +518,13 @@ private fun OnboardingPassportKeepsakeStep() {
         Spacer(modifier = Modifier.height(22.dp))
 
         Text(
-            text = "Welcome to Rhyme!",
+            text = "Welcome to Relax!",
             style = MaterialTheme.typography.headlineLarge,
             color = RhymeColors.InkPrimary
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "Your map, saved lists, reels & AI itinerary builder are ready.",
+            text = "Create your local profile or restore a JSON backup next.",
             style = MaterialTheme.typography.bodyMedium,
             color = RhymeColors.InkSecondary,
             textAlign = TextAlign.Center

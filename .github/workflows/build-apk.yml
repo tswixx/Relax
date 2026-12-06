@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   build-apk:
-    name: Build Installable Rhyme APK
+    name: Build Installable Relax APK
     runs-on: ubuntu-latest
 
     steps:
@@ -61,14 +61,14 @@ jobs:
         if: inputs.build_type == 'release'
         run: |
           keytool -genkeypair -v \
-            -keystore "${RUNNER_TEMP}/rhyme-release.jks" \
-            -storepass rhymeandroid \
-            -keypass rhymeandroid \
-            -alias rhyme \
+            -keystore "${RUNNER_TEMP}/relax-release.jks" \
+            -storepass relaxandroid \
+            -keypass relaxandroid \
+            -alias relax \
             -keyalg RSA \
             -keysize 2048 \
             -validity 10000 \
-            -dname "CN=Rhyme Android, OU=Mobile, O=Rhyme, L=London, S=London, C=GB"
+            -dname "CN=Relax Android, OU=Mobile, O=Relax, L=London, S=London, C=GB"
 
       - name: Build Debug APK
         if: inputs.build_type == 'debug'
@@ -77,10 +77,10 @@ jobs:
       - name: Build Signed Release APK
         if: inputs.build_type == 'release'
         env:
-          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/rhyme-release.jks
-          ANDROID_KEYSTORE_PASSWORD: rhymeandroid
-          ANDROID_KEY_ALIAS: rhyme
-          ANDROID_KEY_PASSWORD: rhymeandroid
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/relax-release.jks
+          ANDROID_KEYSTORE_PASSWORD: relaxandroid
+          ANDROID_KEY_ALIAS: relax
+          ANDROID_KEY_PASSWORD: relaxandroid
         run: ./gradlew :app:assembleRelease --no-daemon
 
       - name: Verify and stage installable APK
@@ -89,10 +89,10 @@ jobs:
           mkdir -p dist
           if [ "${{ inputs.build_type }}" = "debug" ]; then
             SRC_APK=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
-            OUT_NAME="Rhyme-Android-debug.apk"
+            OUT_NAME="Relax-Android-debug.apk"
           else
             SRC_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
-            OUT_NAME="Rhyme-Android-release.apk"
+            OUT_NAME="Relax-Android-release.apk"
           fi
 
           APKSIGNER="${ANDROID_HOME}/build-tools/35.0.0/apksigner"
@@ -107,7 +107,7 @@ jobs:
       - name: Upload Installable APK Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: Rhyme-Android-${{ inputs.build_type }}-apk
+          name: Relax-Android-${{ inputs.build_type }}-apk
           path: ${{ steps.apk_out.outputs.apk_path }}
           if-no-files-found: error
           retention-days: 90
@@ -117,7 +117,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="android-v1.5.0-run${{ github.run_number }}"
+          TAG="relax-android-v2.0.0-run${{ github.run_number }}"
           gh release create "$TAG" "${{ steps.apk_out.outputs.apk_path }}" \
-            --title "Rhyme Android Build #${{ github.run_number }}" \
-            --notes "Manually triggered installable Android APK (${{ inputs.build_type }})."
+            --title "Relax Android Build #${{ github.run_number }}" \
+            --notes "Manually triggered installable Relax Android APK (${{ inputs.build_type }})."

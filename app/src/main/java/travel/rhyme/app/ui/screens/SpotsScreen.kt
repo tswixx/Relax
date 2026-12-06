@@ -1,7 +1,12 @@
 package travel.rhyme.app.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -10,8 +15,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -26,8 +31,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import travel.rhyme.app.R
 import travel.rhyme.app.data.SmartLocationParser
+import travel.rhyme.app.data.WorldPlacesService
 import travel.rhyme.app.model.*
 import travel.rhyme.app.ui.components.*
 import travel.rhyme.app.ui.theme.RhymeColors
@@ -40,35 +47,73 @@ fun SpotsScreen(
     folders: List<SpotFolder>,
     importHistory: List<ImportHistoryEntry>,
     selectedListId: String?,
+    mapStyle: MapTileStyle,
+    onMapStyleChange: (MapTileStyle) -> Unit,
+    onLongPressMapLocation: (Double, Double, String?) -> Unit,
     onOpenList: (String?) -> Unit,
     onSpotClick: (Spot) -> Unit,
     onCreateList: (String, String?) -> Unit,
+    onDeleteList: (String) -> Unit,
     onCreateFolder: (String) -> Unit,
     onToggleFolder: (String) -> Unit,
     onApplyAutoSort: (List<AutoSortProposal>) -> Unit,
-    onOpenAddImport: () -> Unit
+    onGenerateListShareCode: (SpotList) -> String,
+    onJoinShareCode: (String) -> Boolean,
+    onSaveWorldwideSpot: (Spot, String?) -> Unit,
+    onOpenAddImport: () -> Unit,
+    onShowToast: (String) -> Unit
 ) {
-    // If a specific SpotList is open, render the ListDetailScreen (matching ImportMapsList.mp4 00:25 "Tokyo Eats")
     val openList = lists.find { it.id == selectedListId }
     if (openList != null) {
         ListDetailView(
             list = openList,
             listSpots = spots.filter { openList.id in it.listIds },
+            mapStyle = mapStyle,
+            onMapStyleChange = onMapStyleChange,
+            onLongPressMapLocation = { lat, lng -> onLongPressMapLocation(lat, lng, openList.id) },
             onBack = { onOpenList(null) },
             onSpotClick = onSpotClick,
-            onAddClick = onOpenAddImport
+            onAddClick = onOpenAddImport,
+            onGenerateShareCode = { onGenerateListShareCode(openList) },
+            onDeleteList = { onDeleteList(openList.id) },
+            onSaveWorldwideSpot = { sp -> onSaveWorldwideSpot(sp, openList.id) },
+            onShowToast = onShowToast
         )
         return
     }
 
     var searchQuery by remember { mutableStateOf("") }
-    var activeSubTab by remember { mutableStateOf("Lists") } // Lists, All, Unsorted, History, Nearby
-    var sortOrder by remember { mutableStateOf("Recent") } // Recent, A-Z, Most Spots
+    var activeSubTab by remember { mutableStateOf("Lists") } // Lists, All, Unsorted, Nearby, History
+    var sortOrder by remember { mutableStateOf("Recent") } // Recent, A-Z, Rating
     var isSheetExpanded by remember { mutableStateOf(false) }
 
     var showCreateListDialog by remember { mutableStateOf(false) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var showAutoSortSheet by remember { mutableStateOf(false) }
+    var showSortSheet by remember { mutableStateOf(false) }
+    var showJoinListCodeDialog by remember { mutableStateOf(false) }
+
+    // Live worldwide venue search when user types >= 2 chars in Spots search bar
+    var worldwideSearchResults by remember { mutableStateOf<List<Spot>>(emptyList()) }
+    var isSearchingWorldwide by remember { mutableStateOf(false) }
+
+    LaunchedEffect(searchQuery) {
+        val q = searchQuery.trim()
+        if (q.length < 2) {
+            worldwideSearchResults = emptyList()
+            isSearchingWorldwide = false
+            return@LaunchedEffect
+        }
+        isSearchingWorldwide = true
+        delay(320)
+        worldwideSearchResults = WorldPlacesService.searchPlacesWorldwide(
+            query = q,
+            sourceType = SourceType.MANUAL,
+            sourceTitle = "Worldwide Search",
+            limit = 8
+        )
+        isSearchingWorldwide = false
+    }
 
     val unsortedSpots = remember(spots) { spots.filter { it.isUnsorted || it.listIds.isEmpty() } }
 
@@ -82,34 +127,42 @@ fun SpotsScreen(
         }
         when (sortOrder) {
             "A-Z" -> base.sortedBy { it.name }
+            "Rating" -> base.sortedByDescending { it.rating }
             else -> base.sortedByDescending { it.createdAt }
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        // Full-Screen Interactive Spot Map (matching ImportMapsList.mp4 frame 00:22)
+    Box(modifier = Modifier.fillMaxSize().background(RhymeColors.BackgroundLight)) {
         RhymeMapView(
             spots = filteredSpots,
+            mapStyle = mapStyle,
+            onMapStyleChange = onMapStyleChange,
             onSpotClick = onSpotClick,
+            onLongPressMapLocation = { lat, lng -> onLongPressMapLocation(lat, lng, null) },
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(if (isSheetExpanded) 0.25f else 0.46f)
         )
 
-        // Top stats badge over map
-        val countriesCount = remember(spots) { spots.map { it.countryCode }.distinct().size }
+        val countriesCount = remember(spots) { spots.map { it.countryCode }.filter { it.isNotBlank() }.distinct().size }
         Row(
             modifier = Modifier
                 .statusBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 12.dp)
                 .shadow(10.dp, RoundedCornerShape(22.dp))
                 .clip(RoundedCornerShape(22.dp))
-                .background(Color.White.copy(alpha = 0.95f))
+                .background(RhymeColors.SurfaceWhite.copy(alpha = 0.95f))
+                .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(22.dp))
                 .padding(horizontal = 14.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(painter = painterResource(R.drawable.ic_rhyme_mark), contentDescription = null, tint = RhymeColors.RhymeBlue, modifier = Modifier.size(16.dp))
+            Icon(
+                painter = painterResource(R.drawable.ic_relax_mark),
+                contentDescription = null,
+                tint = RhymeColors.RhymeBlue,
+                modifier = Modifier.size(16.dp)
+            )
             Text(
                 text = "${spots.size} spots · $countriesCount countries",
                 style = MaterialTheme.typography.labelLarge,
@@ -117,22 +170,20 @@ fun SpotsScreen(
             )
         }
 
-        // Bottom Draggable/Expandable Spots Home Sheet
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .fillMaxHeight(if (isSheetExpanded) 0.84f else 0.62f)
-                .animateContentSize()
+                .animateContentSize(spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow))
                 .shadow(24.dp, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .background(Color.White)
+                .background(RhymeColors.SurfaceWhite)
         ) {
-            // Grabber handle (tap to expand/collapse sheet)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { isSheetExpanded = !isSheetExpanded }
+                    .bouncyClickable { isSheetExpanded = !isSheetExpanded }
                     .padding(vertical = 10.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -141,11 +192,10 @@ fun SpotsScreen(
                         .width(40.dp)
                         .height(4.5.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFFDADCE0))
+                        .background(RhymeColors.BorderSubtle)
                 )
             }
 
-            // Search Bar + New List / Folder buttons
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -156,8 +206,15 @@ fun SpotsScreen(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search lists, spots or cities", style = MaterialTheme.typography.bodyMedium) },
-                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(19.dp)) },
+                    placeholder = { Text("Search saved or any place on Earth...", style = MaterialTheme.typography.bodyMedium) },
+                    leadingIcon = {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_search_glass),
+                            contentDescription = null,
+                            tint = RhymeColors.InkSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
                     trailingIcon = {
                         if (searchQuery.isNotBlank()) {
                             IconButton(onClick = { searchQuery = "" }) {
@@ -176,18 +233,18 @@ fun SpotsScreen(
                     modifier = Modifier.weight(1f)
                 )
 
-                IconButton(
-                    onClick = { showCreateListDialog = true },
+                Box(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(CircleShape)
                         .background(RhymeColors.RhymeBlueSoft)
+                        .bouncyClickable(haptic = true) { showCreateListDialog = true },
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = "New List", tint = RhymeColors.RhymeBlue)
                 }
             }
 
-            // Sub-tab Pills: Lists | All | Unsorted | Nearby | History
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -196,8 +253,8 @@ fun SpotsScreen(
                     "Lists" to "Lists (${lists.size})",
                     "All" to "All (${spots.size})",
                     "Unsorted" to "Unsorted (${unsortedSpots.size})",
-                    "Nearby" to "Nearby",
-                    "History" to "Saved Links"
+                    "Nearby" to "Clusters",
+                    "History" to "Imports"
                 )
                 items(tabs) { (key, title) ->
                     val selected = activeSubTab == key
@@ -205,27 +262,90 @@ fun SpotsScreen(
                         modifier = Modifier
                             .clip(RoundedCornerShape(20.dp))
                             .background(if (selected) RhymeColors.DarkPill else RhymeColors.SurfaceMuted)
-                            .clickable { activeSubTab = key }
+                            .bouncyClickable(haptic = true) { activeSubTab = key }
                             .padding(horizontal = 14.dp, vertical = 8.dp)
                     ) {
                         Text(
                             text = title,
                             style = MaterialTheme.typography.labelLarge,
-                            color = if (selected) Color.White else RhymeColors.InkSecondary
+                            color = if (selected) RhymeColors.DarkPillContent else RhymeColors.InkSecondary
                         )
                     }
                 }
             }
 
-            // Sub-tab Content
             LazyColumn(
                 contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 110.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
+                // Live Worldwide Search Results whenever user types a place query!
+                if (searchQuery.trim().length >= 2) {
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_globe_outline),
+                                    contentDescription = null,
+                                    tint = RhymeColors.RhymeBlue,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = if (isSearchingWorldwide) "Searching worldwide..." else "Worldwide Places (Tap + to save)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = RhymeColors.RhymeBlue
+                                )
+                            }
+                        }
+                    }
+                    items(worldwideSearchResults, key = { it.id }) { globalSpot ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(RhymeColors.SurfaceElevated)
+                                .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(18.dp))
+                                .bouncyClickable(haptic = true) {
+                                    onSaveWorldwideSpot(globalSpot, null)
+                                    searchQuery = ""
+                                }
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            SpotImageThumbnail(globalSpot.imageUrl, globalSpot.category, 12.dp, Modifier.size(52.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(globalSpot.name, style = MaterialTheme.typography.titleSmall, color = RhymeColors.InkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    CountryIsoBadge(globalSpot.countryCode)
+                                }
+                                Text(
+                                    text = "${globalSpot.city}, ${globalSpot.country} · ${globalSpot.category.label}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = RhymeColors.InkSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(RhymeColors.RhymeBlue),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = "Save Spot", tint = Color.White, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+
                 when (activeSubTab) {
                     "Lists" -> {
-                        // Unsorted AI Auto-Sort Banner if unsorted spots exist
                         if (unsortedSpots.isNotEmpty()) {
                             item {
                                 Row(
@@ -234,7 +354,7 @@ fun SpotsScreen(
                                         .clip(RoundedCornerShape(20.dp))
                                         .background(RhymeColors.RhymeBlueSoft)
                                         .border(1.dp, RhymeColors.RhymeBlue.copy(alpha = 0.25f), RoundedCornerShape(20.dp))
-                                        .clickable { showAutoSortSheet = true }
+                                        .bouncyClickable(haptic = true) { showAutoSortSheet = true }
                                         .padding(14.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
@@ -244,14 +364,19 @@ fun SpotsScreen(
                                             modifier = Modifier
                                                 .size(40.dp)
                                                 .clip(CircleShape)
-                                                .background(Color.White),
+                                                .background(RhymeColors.SurfaceWhite),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            Icon(painter = painterResource(R.drawable.ic_auto_sort), contentDescription = null, tint = Color.Unspecified, modifier = Modifier.size(20.dp))
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_auto_sort),
+                                                contentDescription = null,
+                                                tint = Color.Unspecified,
+                                                modifier = Modifier.size(20.dp)
+                                            )
                                         }
                                         Column {
                                             Text("Auto-sort ${unsortedSpots.size} unsorted spots", style = MaterialTheme.typography.titleSmall, color = RhymeColors.InkPrimary)
-                                            Text("AI suggests a list for each spot · Review first", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)
+                                            Text("Smart city & vibe grouping · Review first", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)
                                         }
                                     }
                                     Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = RhymeColors.RhymeBlue)
@@ -259,8 +384,41 @@ fun SpotsScreen(
                             }
                         }
 
-                        // Folders + Lists
-                        items(folders) { folder ->
+                        if (lists.isEmpty() && spots.isEmpty()) {
+                            item {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(22.dp))
+                                        .background(RhymeColors.SurfaceElevated)
+                                        .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(22.dp))
+                                        .padding(20.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_map_pin),
+                                        contentDescription = null,
+                                        tint = RhymeColors.RhymeBlue,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                    Text("Your personal world map awaits", style = MaterialTheme.typography.titleMedium, color = RhymeColors.InkPrimary)
+                                    Text(
+                                        "Search any café, town, or landmark above, long-press anywhere on the map to drop a pin, or import from links & screenshots.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = RhymeColors.InkSecondary
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    RhymePrimaryPillButton(
+                                        text = "Import or Add Places",
+                                        backgroundColor = RhymeColors.RhymeBlue,
+                                        onClick = onOpenAddImport
+                                    )
+                                }
+                            }
+                        }
+
+                        items(folders, key = { it.id }) { folder ->
                             val folderLists = lists.filter { it.folderId == folder.id }
                             Column(
                                 modifier = Modifier
@@ -273,14 +431,14 @@ fun SpotsScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { onToggleFolder(folder.id) }
+                                        .bouncyClickable { onToggleFolder(folder.id) }
                                         .padding(horizontal = 4.dp, vertical = 4.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Icon(painter = painterResource(R.drawable.ic_folder_closed), contentDescription = null, tint = Color.Unspecified, modifier = Modifier.size(20.dp))
-                                        Text(folder.name, style = MaterialTheme.typography.titleSmall)
+                                        Text(folder.name, style = MaterialTheme.typography.titleSmall, color = RhymeColors.InkPrimary)
                                         Text("(${folderLists.size})", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkTertiary)
                                     }
                                     Icon(
@@ -305,9 +463,8 @@ fun SpotsScreen(
                             }
                         }
 
-                        // Unfoldered Lists
                         val standaloneLists = lists.filter { it.folderId == null }
-                        items(standaloneLists) { spotList ->
+                        items(standaloneLists, key = { it.id }) { spotList ->
                             val count = spots.count { spotList.id in it.listIds }
                             SpotListCardRow(
                                 list = spotList,
@@ -319,7 +476,7 @@ fun SpotsScreen(
                         item {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 OutlinedButton(
                                     onClick = { showCreateListDialog = true },
@@ -333,7 +490,14 @@ fun SpotsScreen(
                                     shape = RoundedCornerShape(18.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Text("+ New Folder")
+                                    Text("+ Folder")
+                                }
+                                OutlinedButton(
+                                    onClick = { showJoinListCodeDialog = true },
+                                    shape = RoundedCornerShape(18.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Join Code")
                                 }
                             }
                         }
@@ -343,8 +507,16 @@ fun SpotsScreen(
                         if (unsortedSpots.isNotEmpty()) {
                             item {
                                 RhymePrimaryPillButton(
-                                    text = "✨ Auto-sort your spots",
+                                    text = "Auto-sort your spots",
                                     backgroundColor = RhymeColors.RhymeBlue,
+                                    leadingIcon = {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_sparkle_ai),
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    },
                                     onClick = { showAutoSortSheet = true },
                                     modifier = Modifier.fillMaxWidth()
                                 )
@@ -352,20 +524,30 @@ fun SpotsScreen(
                         } else {
                             item {
                                 Text(
-                                    "Everything is sorted! New spots saved without a list will wait here.",
+                                    "Everything is organized! New places saved without choosing a list will wait here.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = RhymeColors.InkSecondary,
                                     modifier = Modifier.padding(vertical = 24.dp)
                                 )
                             }
                         }
-                        items(unsortedSpots) { spot ->
+                        items(unsortedSpots, key = { it.id }) { spot ->
                             SpotRowItem(spot = spot, onClick = { onSpotClick(spot) })
                         }
                     }
 
                     "History" -> {
-                        items(importHistory) { item ->
+                        if (importHistory.isEmpty()) {
+                            item {
+                                Text(
+                                    "Links, screenshots, and notes you import will appear here.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = RhymeColors.InkSecondary,
+                                    modifier = Modifier.padding(vertical = 20.dp)
+                                )
+                            }
+                        }
+                        items(importHistory, key = { it.id }) { item ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -377,33 +559,54 @@ fun SpotsScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(item.title, style = MaterialTheme.typography.titleSmall)
+                                    Text(item.title, style = MaterialTheme.typography.titleSmall, color = RhymeColors.InkPrimary)
                                     Text(
                                         "Saved from ${item.sourceType.displayName} · ${item.spotIds.size} spots · ${item.timestampText}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = RhymeColors.InkSecondary
                                     )
                                 }
-                                Icon(Icons.Rounded.History, contentDescription = null, tint = RhymeColors.RhymeBlue)
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_history_clock),
+                                    contentDescription = null,
+                                    tint = RhymeColors.RhymeBlue,
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                         }
                     }
 
                     "Nearby" -> {
-                        item {
-                            Text(
-                                "Saved spots closest to Rome Historic Center",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = RhymeColors.InkSecondary
-                            )
-                        }
-                        val sortedByProximity = filteredSpots.sortedBy {
-                            SmartLocationParser.haversineMeters(41.895, 12.482, it.lat, it.lng)
-                        }
-                        items(sortedByProximity) { spot ->
-                            val meters = SmartLocationParser.haversineMeters(41.895, 12.482, spot.lat, spot.lng)
-                            val distTxt = if (meters >= 1000) "${meters / 1000} km away" else "${meters}m away"
-                            SpotRowItem(spot = spot, trailingBadge = distTxt, onClick = { onSpotClick(spot) })
+                        val anchorSpot = filteredSpots.firstOrNull()
+                        if (anchorSpot == null) {
+                            item {
+                                Text(
+                                    "Save at least 2 places to view proximity distances between your pins.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = RhymeColors.InkSecondary,
+                                    modifier = Modifier.padding(vertical = 20.dp)
+                                )
+                            }
+                        } else {
+                            item {
+                                Text(
+                                    "Saved spots ordered by distance from ${anchorSpot.name} (${anchorSpot.city})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = RhymeColors.InkSecondary
+                                )
+                            }
+                            val sortedByProximity = filteredSpots.sortedBy {
+                                SmartLocationParser.haversineMeters(anchorSpot.lat, anchorSpot.lng, it.lat, it.lng)
+                            }
+                            items(sortedByProximity, key = { it.id }) { spot ->
+                                val meters = if (spot.id == anchorSpot.id) 0 else SmartLocationParser.haversineMeters(anchorSpot.lat, anchorSpot.lng, spot.lat, spot.lng)
+                                val distTxt = when {
+                                    meters == 0 -> "Anchor"
+                                    meters >= 1000 -> "${meters / 1000} km"
+                                    else -> "${meters}m"
+                                }
+                                SpotRowItem(spot = spot, trailingBadge = distTxt, onClick = { onSpotClick(spot) })
+                            }
                         }
                     }
 
@@ -415,12 +618,18 @@ fun SpotsScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text("${filteredSpots.size} places saved", style = MaterialTheme.typography.labelMedium, color = RhymeColors.InkSecondary)
-                                TextButton(onClick = { sortOrder = if (sortOrder == "Recent") "A-Z" else "Recent" }) {
-                                    Text("Sort: $sortOrder")
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(RhymeColors.SurfaceMuted)
+                                        .bouncyClickable(haptic = true) { showSortSheet = true }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text("Sort: $sortOrder", style = MaterialTheme.typography.labelMedium, color = RhymeColors.RhymeBlue)
                                 }
                             }
                         }
-                        items(filteredSpots) { spot ->
+                        items(filteredSpots, key = { it.id }) { spot ->
                             SpotRowItem(spot = spot, onClick = { onSpotClick(spot) })
                         }
                     }
@@ -429,28 +638,63 @@ fun SpotsScreen(
         }
     }
 
-    // Create List Dialog
+    if (showSortSheet) {
+        RelaxSelectionSheet(
+            title = "Sort Saved Spots",
+            options = listOf(
+                SheetOptionItem("Recent", "Most Recently Saved", "Newest discoveries first", R.drawable.ic_history_clock),
+                SheetOptionItem("A-Z", "Alphabetical (A – Z)", "Order places by name", R.drawable.ic_bullet_list),
+                SheetOptionItem("Rating", "Highest Rated", "Top rated spots first", R.drawable.ic_star_filled)
+            ),
+            selectedValue = sortOrder,
+            onSelect = { sortOrder = it },
+            onDismiss = { showSortSheet = false }
+        )
+    }
+
     if (showCreateListDialog) {
         var listName by remember { mutableStateOf("") }
+        var selectedFolderId by remember { mutableStateOf<String?>(folders.firstOrNull()?.id) }
         AlertDialog(
             onDismissRequest = { showCreateListDialog = false },
-            containerColor = Color.White,
-            title = { Text("Create New List") },
+            containerColor = RhymeColors.SurfaceWhite,
+            title = { Text("Create New List", color = RhymeColors.InkPrimary) },
             text = {
-                OutlinedTextField(
-                    value = listName,
-                    onValueChange = { listName = it },
-                    placeholder = { Text("e.g. Kyoto Matcha Spots") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = listName,
+                        onValueChange = { listName = it },
+                        placeholder = { Text("e.g. Lisbon Specialty Coffee") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (folders.isNotEmpty()) {
+                        Text("Optional Folder", style = MaterialTheme.typography.labelSmall, color = RhymeColors.InkSecondary)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            item {
+                                FilterChip(
+                                    selected = selectedFolderId == null,
+                                    onClick = { selectedFolderId = null },
+                                    label = { Text("None") }
+                                )
+                            }
+                            items(folders) { f ->
+                                FilterChip(
+                                    selected = selectedFolderId == f.id,
+                                    onClick = { selectedFolderId = f.id },
+                                    label = { Text(f.name) }
+                                )
+                            }
+                        }
+                    }
+                }
             },
             confirmButton = {
                 Button(
                     onClick = {
                         if (listName.isNotBlank()) {
-                            onCreateList(listName, folders.firstOrNull()?.id)
+                            onCreateList(listName, selectedFolderId)
                             showCreateListDialog = false
                         }
                     },
@@ -465,18 +709,17 @@ fun SpotsScreen(
         )
     }
 
-    // Create Folder Dialog
     if (showCreateFolderDialog) {
         var folderName by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showCreateFolderDialog = false },
-            containerColor = Color.White,
-            title = { Text("New Folder") },
+            containerColor = RhymeColors.SurfaceWhite,
+            title = { Text("New Folder", color = RhymeColors.InkPrimary) },
             text = {
                 OutlinedTextField(
                     value = folderName,
                     onValueChange = { folderName = it },
-                    placeholder = { Text("e.g. Summer Trips 2026") },
+                    placeholder = { Text("e.g. Europe Summer") },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -501,7 +744,59 @@ fun SpotsScreen(
         )
     }
 
-    // AI Auto-Sort Review Modal Sheet
+    if (showJoinListCodeDialog) {
+        val ctx = LocalContext.current
+        var codeText by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showJoinListCodeDialog = false },
+            containerColor = RhymeColors.SurfaceWhite,
+            title = { Text("Import Shared Code", color = RhymeColors.InkPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Paste a Relax List (RLXL-...) or Trip (RLXT-...) share code or link.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RhymeColors.InkSecondary
+                    )
+                    OutlinedTextField(
+                        value = codeText,
+                        onValueChange = { codeText = it },
+                        placeholder = { Text("RLXL-... or relax://join?code=...") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    TextButton(
+                        onClick = {
+                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            val clip = cm.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString()
+                            if (!clip.isNullOrBlank()) codeText = clip
+                        }
+                    ) {
+                        Text("Paste from Clipboard", color = RhymeColors.RhymeBlue)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (onJoinShareCode(codeText)) {
+                            showJoinListCodeDialog = false
+                        } else {
+                            onShowToast("Invalid Relax share code")
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = RhymeColors.RhymeBlue)
+                ) {
+                    Text("Import")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showJoinListCodeDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
     if (showAutoSortSheet) {
         val proposals = remember(unsortedSpots, lists) {
             mutableStateListOf<AutoSortProposal>().apply {
@@ -510,7 +805,7 @@ fun SpotsScreen(
         }
         ModalBottomSheet(
             onDismissRequest = { showAutoSortSheet = false },
-            containerColor = Color.White,
+            containerColor = RhymeColors.SurfaceWhite,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
         ) {
             Column(
@@ -519,10 +814,10 @@ fun SpotsScreen(
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 12.dp)
             ) {
-                Text("Auto-sort your spots", style = MaterialTheme.typography.headlineSmall)
+                Text("Auto-sort your spots", style = MaterialTheme.typography.headlineSmall, color = RhymeColors.InkPrimary)
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    "Nothing saves until you approve it. Tap the checkmark to include or skip.",
+                    "Nothing changes until you confirm. Tap any row to include or skip.",
                     style = MaterialTheme.typography.bodySmall,
                     color = RhymeColors.InkSecondary
                 )
@@ -541,7 +836,7 @@ fun SpotsScreen(
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(RhymeColors.SurfaceElevated)
                                 .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(16.dp))
-                                .clickable {
+                                .bouncyClickable(haptic = true) {
                                     proposals[idx] = prop.copy(isAccepted = !prop.isAccepted)
                                 }
                                 .padding(12.dp),
@@ -550,7 +845,7 @@ fun SpotsScreen(
                         ) {
                             SpotImageThumbnail(sp.imageUrl, sp.category, 12.dp, Modifier.size(48.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(sp.name, style = MaterialTheme.typography.titleSmall)
+                                Text(sp.name, style = MaterialTheme.typography.titleSmall, color = RhymeColors.InkPrimary)
                                 Text(
                                     "→ ${prop.targetListName}" + if (prop.isNewList) " (New)" else "",
                                     style = MaterialTheme.typography.labelMedium,
@@ -583,21 +878,40 @@ fun SpotsScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ListDetailView(
     list: SpotList,
     listSpots: List<Spot>,
+    mapStyle: MapTileStyle,
+    onMapStyleChange: (MapTileStyle) -> Unit,
+    onLongPressMapLocation: (Double, Double) -> Unit,
     onBack: () -> Unit,
     onSpotClick: (Spot) -> Unit,
-    onAddClick: () -> Unit
+    onAddClick: () -> Unit,
+    onGenerateShareCode: () -> String,
+    onDeleteList: () -> Unit,
+    onSaveWorldwideSpot: (Spot) -> Unit,
+    onShowToast: (String) -> Unit
 ) {
     val context = LocalContext.current
     var selectedCity by remember { mutableStateOf("All") }
     var selectedCategory by remember { mutableStateOf("All") }
+    var showShareSheet by remember { mutableStateOf(false) }
+    var quickAddQuery by remember { mutableStateOf("") }
+    var quickResults by remember { mutableStateOf<List<Spot>>(emptyList()) }
 
-    val cityGroups = remember(listSpots) {
-        listSpots.groupBy { it.city }
+    LaunchedEffect(quickAddQuery) {
+        val q = quickAddQuery.trim()
+        if (q.length < 2) {
+            quickResults = emptyList()
+            return@LaunchedEffect
+        }
+        delay(320)
+        quickResults = WorldPlacesService.searchPlacesWorldwide(q, limit = 5)
     }
+
+    val cityGroups = remember(listSpots) { listSpots.groupBy { it.city } }
     val visibleSpots = remember(listSpots, selectedCity, selectedCategory) {
         listSpots.filter {
             (selectedCity == "All" || it.city == selectedCity) &&
@@ -605,12 +919,14 @@ private fun ListDetailView(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        // Top Map (matching ImportMapsList.mp4 frame 00:25 "Tokyo Eats")
+    Box(modifier = Modifier.fillMaxSize().background(RhymeColors.BackgroundLight)) {
         RhymeMapView(
             spots = visibleSpots,
+            mapStyle = mapStyle,
+            onMapStyleChange = onMapStyleChange,
             onSpotClick = onSpotClick,
-            showRecenterButton = false,
+            onLongPressMapLocation = onLongPressMapLocation,
+            showRecenterButton = true,
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.36f)
@@ -623,32 +939,52 @@ private fun ListDetailView(
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            IconButton(
-                onClick = onBack,
+            Box(
                 modifier = Modifier
                     .size(40.dp)
                     .shadow(8.dp, CircleShape)
                     .clip(CircleShape)
-                    .background(Color.White)
+                    .background(RhymeColors.SurfaceWhite)
+                    .bouncyClickable(onClick = onBack),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = RhymeColors.InkPrimary)
             }
 
-            IconButton(
-                onClick = {
-                    val send = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, "Check out my \"${list.name}\" list (${listSpots.size} spots) on Rhyme!")
-                    }
-                    context.startActivity(Intent.createChooser(send, "Share List"))
-                },
-                modifier = Modifier
-                    .size(40.dp)
-                    .shadow(8.dp, CircleShape)
-                    .clip(CircleShape)
-                    .background(Color.White)
-            ) {
-                Icon(Icons.Rounded.IosShare, contentDescription = "Share", modifier = Modifier.size(18.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .shadow(8.dp, CircleShape)
+                        .clip(CircleShape)
+                        .background(RhymeColors.SurfaceWhite)
+                        .bouncyClickable(haptic = true) { showShareSheet = true },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_share),
+                        contentDescription = "Share List Code",
+                        tint = RhymeColors.InkPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .shadow(8.dp, CircleShape)
+                        .clip(CircleShape)
+                        .background(RhymeColors.SurfaceWhite)
+                        .bouncyClickable(haptic = true, onClick = onDeleteList),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_trash_fill),
+                        contentDescription = "Delete List",
+                        tint = RhymeColors.DangerRed,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
             }
         }
 
@@ -659,7 +995,7 @@ private fun ListDetailView(
                 .fillMaxHeight(0.68f)
                 .shadow(22.dp, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .background(Color.White)
+                .background(RhymeColors.SurfaceWhite)
                 .padding(horizontal = 18.dp, vertical = 16.dp)
         ) {
             Row(
@@ -669,16 +1005,50 @@ private fun ListDetailView(
             ) {
                 SpotImageThumbnail(list.coverUrl, SpotCategory.RESTAURANT, 16.dp, Modifier.size(64.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(list.name, style = MaterialTheme.typography.headlineSmall)
+                    Text(list.name, style = MaterialTheme.typography.headlineSmall, color = RhymeColors.InkPrimary)
                     Spacer(modifier = Modifier.height(4.dp))
-                    CollaboratorAvatarRow(collaborators = list.collaborators, onAddClick = {})
+                    CollaboratorAvatarRow(collaborators = list.collaborators, onAddClick = { showShareSheet = true })
                 }
                 Text("${listSpots.size} Spots", style = MaterialTheme.typography.labelLarge, color = RhymeColors.InkSecondary)
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // City Filter Pills (matching ImportMapsList.mp4 00:25: All | Tokyo 3 | Osaka 1 | Kyoto 1)
+            OutlinedTextField(
+                value = quickAddQuery,
+                onValueChange = { quickAddQuery = it },
+                placeholder = { Text("Add any place in the world to ${list.name}...", style = MaterialTheme.typography.bodySmall) },
+                leadingIcon = { Icon(Icons.Rounded.AddLocationAlt, contentDescription = null, tint = RhymeColors.RhymeBlue, modifier = Modifier.size(18.dp)) },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (quickResults.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(quickResults, key = { it.id }) { res ->
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(RhymeColors.RhymeBlueSoft)
+                                .bouncyClickable(haptic = true) {
+                                    onSaveWorldwideSpot(res)
+                                    quickAddQuery = ""
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, tint = RhymeColors.RhymeBlueDark, modifier = Modifier.size(16.dp))
+                            Text("${res.name} · ${res.city}", style = MaterialTheme.typography.labelMedium, color = RhymeColors.RhymeBlueDark)
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
                     CityCountPill("All", null, selectedCity == "All") { selectedCity = "All" }
@@ -688,9 +1058,8 @@ private fun ListDetailView(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
-            // Category Pills
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val cats = listOf("All") + listSpots.map { it.category.pluralLabel }.distinct()
                 items(cats) { c ->
@@ -699,22 +1068,22 @@ private fun ListDetailView(
                         modifier = Modifier
                             .clip(RoundedCornerShape(18.dp))
                             .background(if (active) RhymeColors.DarkPill else RhymeColors.SurfaceMuted)
-                            .clickable { selectedCategory = c }
+                            .bouncyClickable(haptic = true) { selectedCategory = c }
                             .padding(horizontal = 14.dp, vertical = 6.dp)
                     ) {
-                        Text(c, style = MaterialTheme.typography.labelMedium, color = if (active) Color.White else RhymeColors.InkSecondary)
+                        Text(c, style = MaterialTheme.typography.labelMedium, color = if (active) RhymeColors.DarkPillContent else RhymeColors.InkSecondary)
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             LazyColumn(
                 contentPadding = PaddingValues(bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(visibleSpots) { sp ->
+                items(visibleSpots, key = { it.id }) { sp ->
                     SpotRowItem(spot = sp, onClick = { onSpotClick(sp) })
                 }
             }
@@ -723,7 +1092,7 @@ private fun ListDetailView(
         FloatingActionButton(
             onClick = onAddClick,
             containerColor = RhymeColors.DarkPill,
-            contentColor = Color.White,
+            contentColor = RhymeColors.DarkPillContent,
             shape = CircleShape,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -731,6 +1100,77 @@ private fun ListDetailView(
                 .padding(end = 22.dp, bottom = 92.dp)
         ) {
             Icon(Icons.Rounded.Add, contentDescription = "Add Spot")
+        }
+    }
+
+    if (showShareSheet) {
+        val shareCode = remember(list, listSpots) { onGenerateShareCode() }
+        val deepLink = "relax://join?code=$shareCode"
+        ModalBottomSheet(
+            onDismissRequest = { showShareSheet = false },
+            containerColor = RhymeColors.SurfaceWhite,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("Share \"${list.name}\"", style = MaterialTheme.typography.headlineSmall, color = RhymeColors.InkPrimary)
+                Text(
+                    "Anyone with Relax can paste this self-contained code to import all ${listSpots.size} places and coordinates instantly.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = RhymeColors.InkSecondary
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(RhymeColors.SurfaceMuted)
+                        .padding(14.dp)
+                ) {
+                    Text(
+                        text = shareCode,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RhymeColors.InkPrimary,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("Relax List Share Code", shareCode))
+                            onShowToast("Copied list share code!")
+                        },
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Copy Code")
+                    }
+                    Button(
+                        onClick = {
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(
+                                    Intent.EXTRA_TEXT,
+                                    "Import my \"${list.name}\" list (${listSpots.size} spots) in Relax!\n\nLink: $deepLink\n\nCode:\n$shareCode"
+                                )
+                            }
+                            context.startActivity(Intent.createChooser(send, "Share Relax List"))
+                        },
+                        shape = RoundedCornerShape(18.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = RhymeColors.RhymeBlue),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Share List")
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
         }
     }
 }
@@ -741,17 +1181,17 @@ private fun CityCountPill(city: String, count: Int?, selected: Boolean, onClick:
         modifier = Modifier
             .clip(RoundedCornerShape(20.dp))
             .background(if (selected) RhymeColors.DarkPill else RhymeColors.SurfaceMuted)
-            .clickable(onClick = onClick)
+            .bouncyClickable(haptic = true, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Text(city, style = MaterialTheme.typography.labelLarge, color = if (selected) Color.White else RhymeColors.InkPrimary)
+        Text(city, style = MaterialTheme.typography.labelLarge, color = if (selected) RhymeColors.DarkPillContent else RhymeColors.InkPrimary)
         if (count != null) {
             Text(
                 "$count",
                 style = MaterialTheme.typography.labelMedium,
-                color = if (selected) Color.White.copy(alpha = 0.75f) else RhymeColors.InkSecondary
+                color = if (selected) RhymeColors.DarkPillContent.copy(alpha = 0.75f) else RhymeColors.InkSecondary
             )
         }
     }
@@ -767,9 +1207,9 @@ private fun SpotListCardRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
-            .background(Color.White)
+            .background(RhymeColors.SurfaceWhite)
             .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
+            .bouncyClickable(onClick = onClick)
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -799,9 +1239,9 @@ fun SpotRowItem(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
-            .background(Color.White)
+            .background(RhymeColors.SurfaceWhite)
             .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
+            .bouncyClickable(onClick = onClick)
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -821,7 +1261,7 @@ fun SpotRowItem(
             }
             Spacer(modifier = Modifier.height(3.dp))
             Text(
-                text = spot.description,
+                text = "${spot.city}, ${spot.country} · ${spot.description}",
                 style = MaterialTheme.typography.bodySmall,
                 color = RhymeColors.InkSecondary,
                 maxLines = 2,
@@ -830,6 +1270,8 @@ fun SpotRowItem(
         }
         if (trailingBadge != null) {
             Text(trailingBadge, style = MaterialTheme.typography.labelSmall, color = RhymeColors.RhymeBlue)
+        } else if (spot.countryCode.isNotBlank()) {
+            CountryIsoBadge(spot.countryCode)
         }
     }
 }

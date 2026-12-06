@@ -1,7 +1,7 @@
 package travel.rhyme.app.ui.components
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -26,20 +26,25 @@ fun InteractiveGlobeCanvas(
     ultravioletMode: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    // Center initially over Europe/Mediterranean (lat ~28, lon ~14)
     var centerLonDeg by remember { mutableFloatStateOf(14f) }
     var centerLatDeg by remember { mutableFloatStateOf(26f) }
+    var zoomFactor by remember { mutableFloatStateOf(1.0f) }
+
+    val isDarkSurface = ultravioletMode || RhymeColors.isDark
+    val accentColor = RhymeColors.RhymeBlue
 
     Canvas(
         modifier = modifier.pointerInput(Unit) {
-            detectDragGestures { change, dragAmount ->
-                change.consume()
-                centerLonDeg = (centerLonDeg - dragAmount.x * 0.28f) % 360f
-                centerLatDeg = (centerLatDeg + dragAmount.y * 0.22f).coerceIn(-70f, 70f)
+            detectTransformGestures { _, pan, zoom, _ ->
+                zoomFactor = (zoomFactor * zoom).coerceIn(0.95f, 4.2f)
+                val sensitivity = 0.28f / zoomFactor.pow(0.75f)
+                centerLonDeg = (centerLonDeg - pan.x * sensitivity) % 360f
+                centerLatDeg = (centerLatDeg + pan.y * (sensitivity * 0.85f)).coerceIn(-75f, 75f)
             }
         }
     ) {
-        val radius = min(size.width, size.height) * 0.44f
+        val baseRadius = min(size.width, size.height) * 0.44f
+        val radius = baseRadius * zoomFactor
         val cx = size.width / 2f
         val cy = size.height / 2f
         val centerOrigin = Offset(cx, cy)
@@ -61,28 +66,28 @@ fun InteractiveGlobeCanvas(
             return Triple(x, y, cosC)
         }
 
-        // Atmosphere outer halo
+        // Atmosphere glow
         drawCircle(
             brush = Brush.radialGradient(
-                colors = if (ultravioletMode) {
-                    listOf(Color(0x557B61FF), Color.Transparent)
-                } else {
-                    listOf(Color(0x3800A3FF), Color.Transparent)
+                colors = when {
+                    ultravioletMode -> listOf(Color(0x557B61FF), Color.Transparent)
+                    isDarkSurface -> listOf(accentColor.copy(alpha = 0.28f), Color.Transparent)
+                    else -> listOf(accentColor.copy(alpha = 0.22f), Color.Transparent)
                 },
                 center = centerOrigin,
-                radius = radius * 1.16f
+                radius = radius * 1.12f
             ),
-            radius = radius * 1.16f,
+            radius = radius * 1.12f,
             center = centerOrigin
         )
 
-        // Ocean sphere
+        // Ocean sphere with specular depth
         drawCircle(
             brush = Brush.radialGradient(
-                colors = if (ultravioletMode) {
-                    listOf(Color(0xFF1A1438), Color(0xFF0C0920))
-                } else {
-                    listOf(Color(0xFFEAF6FF), Color(0xFFC7E6FF))
+                colors = when {
+                    ultravioletMode -> listOf(Color(0xFF1A1438), Color(0xFF0C0920))
+                    isDarkSurface -> listOf(Color(0xFF15263B), Color(0xFF09111C))
+                    else -> listOf(Color(0xFFEDF7FF), Color(0xFFC4E4FF))
                 },
                 center = Offset(cx - radius * 0.28f, cy - radius * 0.28f),
                 radius = radius * 1.35f
@@ -91,12 +96,16 @@ fun InteractiveGlobeCanvas(
             center = centerOrigin
         )
 
-        // Subtle graticule lines
-        val gridColor = if (ultravioletMode) Color(0x22A78BFA) else Color(0x220077CC)
+        // Graticule lines
+        val gridColor = when {
+            ultravioletMode -> Color(0x22A78BFA)
+            isDarkSurface -> Color(0x2264748B)
+            else -> Color(0x1E0077CC)
+        }
         for (lonLine in -150..180 step 30) {
             val gPath = Path()
             var started = false
-            for (latStep in -80..80 step 8) {
+            for (latStep in -80..80 step 6) {
                 val (px, py, z) = project(lonLine.toDouble(), latStep.toDouble())
                 if (z > 0.0) {
                     if (!started) {
@@ -112,21 +121,27 @@ fun InteractiveGlobeCanvas(
             drawPath(gPath, gridColor, style = Stroke(1f))
         }
 
-        // Country polygons from world_countries.geojson
-        val unvisitedFill = if (ultravioletMode) Color(0xFF28224F) else Color(0xFFFFFFFF)
-        val unvisitedBorder = if (ultravioletMode) Color(0xFF453C7A) else Color(0xFFBFD8EE)
-        val visitedFill = if (ultravioletMode) Color(0xFF00E5FF) else RhymeColors.RhymeBlue
-        val visitedBorder = if (ultravioletMode) Color(0xFFB8F8FF) else Color(0xFF006BB3)
+        val unvisitedFill = when {
+            ultravioletMode -> Color(0xFF28224F)
+            isDarkSurface -> Color(0xFF223146)
+            else -> Color(0xFFFFFFFF)
+        }
+        val unvisitedBorder = when {
+            ultravioletMode -> Color(0xFF453C7A)
+            isDarkSurface -> Color(0xFF334966)
+            else -> Color(0xFFB5D2EC)
+        }
+        val visitedFill = if (ultravioletMode) Color(0xFF00E5FF) else accentColor
+        val visitedBorder = if (ultravioletMode) Color(0xFFB8F8FF) else Color.White
 
-        val ReusablePath = Path()
+        val reusablePath = Path()
         for (country in countries) {
-            // Quick backface cull check via country center
             val (_, _, centerZ) = project(country.centerLng, country.centerLat)
             if (centerZ < -0.45) continue
 
             val isVisited = country.iso2 in visitedIso2Codes
             for (ring in country.rings) {
-                ReusablePath.reset()
+                reusablePath.reset()
                 var visibleVertices = 0
                 val pts = ring.pointsLonLat
                 var i = 0
@@ -136,10 +151,10 @@ fun InteractiveGlobeCanvas(
                     if (z > 0.0) {
                         visibleVertices++
                         if (!started) {
-                            ReusablePath.moveTo(px, py)
+                            reusablePath.moveTo(px, py)
                             started = true
                         } else {
-                            ReusablePath.lineTo(px, py)
+                            reusablePath.lineTo(px, py)
                         }
                     } else {
                         started = false
@@ -147,13 +162,13 @@ fun InteractiveGlobeCanvas(
                     i += 2
                 }
                 if (visibleVertices >= 3) {
-                    ReusablePath.close()
+                    reusablePath.close()
                     drawPath(
-                        path = ReusablePath,
+                        path = reusablePath,
                         color = if (isVisited) visitedFill else unvisitedFill
                     )
                     drawPath(
-                        path = ReusablePath,
+                        path = reusablePath,
                         color = if (isVisited) visitedBorder else unvisitedBorder,
                         style = Stroke(width = if (isVisited) 1.5f else 0.9f)
                     )
@@ -165,7 +180,7 @@ fun InteractiveGlobeCanvas(
         for (flight in flights) {
             val arcPath = Path()
             var started = false
-            val segments = 32
+            val segments = 36
             for (s in 0..segments) {
                 val frac = s / segments.toDouble()
                 val iLat = flight.fromLat + (flight.toLat - flight.fromLat) * frac + sin(frac * PI) * 8.0
@@ -187,7 +202,6 @@ fun InteractiveGlobeCanvas(
                 color = Color(0xFFFF4569),
                 style = Stroke(width = 3.5f, cap = StrokeCap.Round)
             )
-            // Origin & Destination dots
             listOf(flight.fromLng to flight.fromLat, flight.toLng to flight.toLat).forEach { (lon, lat) ->
                 val (px, py, z) = project(lon, lat)
                 if (z > 0.02) {
@@ -198,17 +212,17 @@ fun InteractiveGlobeCanvas(
         }
 
         // Saved Spot Pins on Globe
-        spots.distinctBy { it.city }.forEach { spot ->
+        spots.distinctBy { "${it.city}_${it.countryCode}" }.forEach { spot ->
             val (px, py, z) = project(spot.lng, spot.lat)
-            if (z > 0.05) {
-                drawCircle(Color.White, 5.5f, Offset(px, py))
-                drawCircle(Color(0xFFFF9D00), 3.5f, Offset(px, py))
+            if (z > 0.04) {
+                drawCircle(Color.White, 5.8f, Offset(px, py))
+                drawCircle(Color(0xFFFF9D00), 3.8f, Offset(px, py))
             }
         }
 
-        // Sphere rim highlight
+        // Outer rim
         drawCircle(
-            color = if (ultravioletMode) Color(0x668B5CF6) else Color(0x5500A3FF),
+            color = if (ultravioletMode) Color(0x668B5CF6) else accentColor.copy(alpha = 0.45f),
             radius = radius,
             center = centerOrigin,
             style = Stroke(width = 2f)

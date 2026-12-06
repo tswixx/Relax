@@ -1,6 +1,8 @@
 package travel.rhyme.app
 
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -8,6 +10,11 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -28,6 +35,9 @@ import travel.rhyme.app.ui.components.RhymeToastPill
 import travel.rhyme.app.ui.screens.*
 import travel.rhyme.app.ui.theme.RhymeTheme
 import travel.rhyme.app.viewmodel.RhymeViewModel
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
 
@@ -35,11 +45,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.light(
+            statusBarStyle = SystemBarStyle.auto(
                 Color.Transparent.toArgb(),
                 Color.Transparent.toArgb()
             ),
-            navigationBarStyle = SystemBarStyle.light(
+            navigationBarStyle = SystemBarStyle.auto(
                 Color.Transparent.toArgb(),
                 Color.Transparent.toArgb()
             )
@@ -48,7 +58,8 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
 
         setContent {
-            RhymeTheme {
+            val state by viewModel.appState.collectAsState()
+            RhymeTheme(preset = state.profile.themePreset) {
                 RhymeAppRoot(viewModel = viewModel)
             }
         }
@@ -68,14 +79,39 @@ class MainActivity : ComponentActivity() {
                         viewModel.handleIncomingShareText(shared)
                     }
                 } else if (intent.type?.startsWith("image/") == true) {
-                    viewModel.setShowAddImportSheet(true)
+                    val singleUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                    }
+                    if (singleUri != null) {
+                        viewModel.handleIncomingShareImages(listOf(singleUri))
+                    } else {
+                        viewModel.setShowAddImportSheet(true)
+                    }
+                }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                if (intent.type?.startsWith("image/") == true) {
+                    val uris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+                    }
+                    if (!uris.isNullOrEmpty()) {
+                        viewModel.handleIncomingShareImages(uris)
+                    } else {
+                        viewModel.setShowAddImportSheet(true)
+                    }
                 }
             }
             Intent.ACTION_VIEW -> {
                 val uri = intent.data
-                val code = uri?.lastPathSegment
-                if (!code.isNullOrBlank()) {
-                    viewModel.joinTripByCode(code)
+                val codeParam = uri?.getQueryParameter("code") ?: uri?.toString()
+                if (!codeParam.isNullOrBlank()) {
+                    viewModel.importShareCode(codeParam)
                 }
             }
         }
@@ -86,6 +122,8 @@ class MainActivity : ComponentActivity() {
 fun RhymeAppRoot(viewModel: RhymeViewModel) {
     val state by viewModel.appState.collectAsState()
     val geoData by viewModel.geoData.collectAsState()
+    val liveReels by viewModel.liveSocialReels.collectAsState()
+    val isLoadingReels by viewModel.isLoadingReels.collectAsState()
     val activeTab by viewModel.activeTab.collectAsState()
     val selectedTripId by viewModel.selectedTripId.collectAsState()
     val selectedListId by viewModel.selectedListId.collectAsState()
@@ -93,6 +131,7 @@ fun RhymeAppRoot(viewModel: RhymeViewModel) {
     val showCreateTripWizard by viewModel.showCreateTripWizard.collectAsState()
     val showAddImportSheet by viewModel.showAddImportSheet.collectAsState()
     val pendingSharedText by viewModel.pendingSharedText.collectAsState()
+    val pendingSharedImages by viewModel.pendingSharedImageUris.collectAsState()
     val toastMessage by viewModel.toastMessage.collectAsState()
     val showConfetti by viewModel.showConfetti.collectAsState()
 
@@ -118,9 +157,10 @@ fun RhymeAppRoot(viewModel: RhymeViewModel) {
                 SimpleLoginScreen(
                     initialName = state.profile.displayName,
                     initialHandle = state.profile.handle,
-                    existingSpotsCount = state.spots.size,
-                    existingTripsCount = state.trips.size,
-                    onLogin = { name, handle -> viewModel.loginSimple(name, handle) },
+                    initialHomeCity = state.profile.homeCity,
+                    activeTheme = state.profile.themePreset,
+                    onSelectTheme = { viewModel.setThemePreset(it) },
+                    onLogin = { name, handle, homeCity -> viewModel.loginSimple(name, handle, homeCity) },
                     onImportBackupUri = { uri -> viewModel.importBackupFromUri(uri) },
                     onImportBackupRawJson = { raw -> viewModel.importBackupFromRawJson(raw) },
                     onViewOnboarding = { viewModel.replayOnboarding() }
@@ -130,12 +170,17 @@ fun RhymeAppRoot(viewModel: RhymeViewModel) {
             showCreateTripWizard -> {
                 CreateTripWizardScreen(
                     allSpots = state.spots,
+                    geoData = geoData,
+                    mapStyle = state.profile.mapStyle,
                     aiMemories = state.profile.aiMemories,
                     onClose = { viewModel.setShowCreateTripWizard(false) },
-                    onCreateComplete = { dest, days, dateRange, flex, interests, lodging, spots, notes, autoPlan ->
+                    onCreateComplete = { customTitle, dest, days, startIso, endIso, dateRange, flex, interests, lodging, spots, notes, autoPlan ->
                         val createdId = viewModel.createTripFromWizard(
+                            customTitle = customTitle,
                             destination = dest,
                             dayCount = days,
+                            startDateIso = startIso,
+                            endDateIso = endIso,
                             dateRangeText = dateRange,
                             isFlexibleDates = flex,
                             interests = interests,
@@ -155,89 +200,132 @@ fun RhymeAppRoot(viewModel: RhymeViewModel) {
                 TripDetailScreen(
                     trip = activeTrip,
                     allSpots = state.spots,
+                    mapStyle = state.profile.mapStyle,
+                    onMapStyleChange = { viewModel.setMapStyle(it) },
                     onBack = { viewModel.openTrip(null) },
                     onSpotClick = { viewModel.openSpotDetail(it) },
-                    onAddSpotToTrip = { spotId, dayNum -> viewModel.addSpotToTrip(activeTrip.id, spotId, dayNum) },
+                    onAddSpotToTrip = { spot, dayNum -> viewModel.addSpotToTrip(activeTrip.id, spot, dayNum) },
+                    onAddNewDay = { viewModel.addNewDayToTrip(activeTrip.id) },
+                    onUpdateTripTitleAndDates = { title, start, end ->
+                        viewModel.updateTripTitleAndDates(activeTrip.id, title, start, end)
+                    },
+                    onUpdateDayStartTime = { dayNum, h, m ->
+                        viewModel.updateDayStartTime(activeTrip.id, dayNum, h, m)
+                    },
+                    onUpdateStopDuration = { dayNum, spotId, mins ->
+                        viewModel.updateStopDuration(activeTrip.id, dayNum, spotId, mins)
+                    },
+                    onToggleChecklist = { itemId -> viewModel.toggleTripChecklistItem(activeTrip.id, itemId) },
+                    onAddChecklist = { text -> viewModel.addTripChecklistItem(activeTrip.id, text) },
                     onReorderStops = { dayNum, orderedIds -> viewModel.reorderOrMoveTripStops(activeTrip.id, dayNum, orderedIds) },
                     onMoveStopsToDay = { fromD, toD, ids -> viewModel.moveStopsToDay(activeTrip.id, fromD, toD, ids) },
                     onDeleteStopsFromDay = { dNum, ids -> viewModel.deleteStopsFromDay(activeTrip.id, dNum, ids) },
                     onUndoEdit = { viewModel.undoLastTripEdit(activeTrip.id) },
                     onAddLodging = { viewModel.addLodgingToTrip(activeTrip.id, it) },
-                    onRunAiAssistant = { prompt -> viewModel.optimizeTripWithAi(activeTrip.id, prompt) },
+                    onGenerateShareCode = { viewModel.generateShareCodeForTrip(activeTrip) },
+                    onRunAiAssistant = { prompt -> viewModel.askRelaxAi(activeTrip.id, prompt) },
                     onShowToast = { viewModel.showToast(it) }
                 )
             }
 
             else -> {
-                when (activeTab) {
-                    AppMainTab.TRIPS -> TripsScreen(
-                        trips = state.trips,
-                        flights = state.flights,
-                        visitedCountriesCount = state.profile.visitedCountryCodes.size,
-                        onOpenTrip = { viewModel.openTrip(it) },
-                        onCreateTripClick = { viewModel.setShowCreateTripWizard(true) },
-                        onImportClick = { viewModel.setShowAddImportSheet(true) },
-                        onJoinTripCode = { code ->
-                            if (!viewModel.joinTripByCode(code)) {
-                                viewModel.showToast("Invalid code")
+                AnimatedContent(
+                    targetState = activeTab,
+                    transitionSpec = { fadeIn(tween(210)) togetherWith fadeOut(tween(180)) },
+                    label = "mainTabTransition"
+                ) { tab ->
+                    when (tab) {
+                        AppMainTab.TRIPS -> TripsScreen(
+                            trips = state.trips,
+                            flights = state.flights,
+                            visitedCountriesCount = state.profile.visitedCountryCodes.size,
+                            countdownWidgetStyle = state.profile.countdownWidgetStyle,
+                            onCycleWidgetStyle = { viewModel.cycleCountdownWidgetStyle() },
+                            onOpenTrip = { viewModel.openTrip(it) },
+                            onCreateTripClick = { viewModel.setShowCreateTripWizard(true) },
+                            onImportClick = { viewModel.setShowAddImportSheet(true) },
+                            onJoinShareCode = { code ->
+                                if (!viewModel.importShareCode(code)) {
+                                    viewModel.showToast("Invalid Relax share code")
+                                }
+                            },
+                            onShareTripCode = { trip -> viewModel.generateShareCodeForTrip(trip) },
+                            onDuplicateTrip = { viewModel.duplicateTrip(it) },
+                            onDeleteTrip = { viewModel.deleteTrip(it) },
+                            onLoadStarterPack = { viewModel.loadOptionalStarterInspiration() },
+                            onOpenPassportTab = { viewModel.selectTab(AppMainTab.PASSPORT) }
+                        )
+
+                        AppMainTab.SPOTS -> SpotsScreen(
+                            spots = state.spots,
+                            lists = state.lists,
+                            folders = state.folders,
+                            importHistory = state.importHistory,
+                            selectedListId = selectedListId,
+                            mapStyle = state.profile.mapStyle,
+                            onMapStyleChange = { viewModel.setMapStyle(it) },
+                            onLongPressMapLocation = { lat, lng, listId -> viewModel.dropPinOnWorldMap(lat, lng, listId) },
+                            onOpenList = { viewModel.openList(it) },
+                            onSpotClick = { viewModel.openSpotDetail(it) },
+                            onCreateList = { name, folderId -> viewModel.createList(name, folderId) },
+                            onDeleteList = { viewModel.deleteList(it) },
+                            onCreateFolder = { viewModel.createFolder(it) },
+                            onToggleFolder = { viewModel.toggleFolderExpanded(it) },
+                            onApplyAutoSort = { viewModel.applyAutoSortProposals(it) },
+                            onGenerateListShareCode = { list -> viewModel.generateShareCodeForList(list) },
+                            onJoinShareCode = { code -> viewModel.importShareCode(code) },
+                            onSaveWorldwideSpot = { spot, listId ->
+                                viewModel.saveExtractedSpots(listOf(spot), listId, null, "Worldwide Search", SourceType.MANUAL)
+                            },
+                            onOpenAddImport = { viewModel.setShowAddImportSheet(true) },
+                            onShowToast = { viewModel.showToast(it) }
+                        )
+
+                        AppMainTab.EXPLORE -> ExploreScreen(
+                            reels = liveReels,
+                            isLoadingReels = isLoadingReels,
+                            allSpots = state.spots,
+                            lists = state.lists,
+                            geoData = geoData,
+                            onRefreshReels = { q, c, cat -> viewModel.refreshSocialVideos(q, c, cat) },
+                            onAddCustomVideoUrl = { url -> viewModel.addCustomSocialVideoByUrl(url) },
+                            onToggleLike = { viewModel.toggleReelLike(it) },
+                            onToggleBookmark = { viewModel.toggleReelBookmark(it) },
+                            onSpotClick = { viewModel.openSpotDetail(it) },
+                            onSaveExtractedSpots = { spots, listId, newListName, srcTitle ->
+                                viewModel.saveExtractedSpots(spots, listId, newListName, srcTitle, SourceType.EXPLORE)
                             }
-                        },
-                        onOpenPassportTab = { viewModel.selectTab(AppMainTab.PASSPORT) }
-                    )
+                        )
 
-                    AppMainTab.SPOTS -> SpotsScreen(
-                        spots = state.spots,
-                        lists = state.lists,
-                        folders = state.folders,
-                        importHistory = state.importHistory,
-                        selectedListId = selectedListId,
-                        onOpenList = { viewModel.openList(it) },
-                        onSpotClick = { viewModel.openSpotDetail(it) },
-                        onCreateList = { name, folderId -> viewModel.createList(name, folderId) },
-                        onCreateFolder = { viewModel.createFolder(it) },
-                        onToggleFolder = { viewModel.toggleFolderExpanded(it) },
-                        onApplyAutoSort = { viewModel.applyAutoSortProposals(it) },
-                        onOpenAddImport = { viewModel.setShowAddImportSheet(true) }
-                    )
-
-                    AppMainTab.EXPLORE -> ExploreScreen(
-                        reels = state.reels,
-                        allSpots = state.spots,
-                        lists = state.lists,
-                        onToggleLike = { viewModel.toggleReelLike(it) },
-                        onToggleBookmark = { viewModel.toggleReelBookmark(it) },
-                        onSpotClick = { viewModel.openSpotDetail(it) },
-                        onSaveExtractedSpots = { spots, listId, newListName, srcTitle ->
-                            viewModel.saveExtractedSpots(spots, listId, newListName, srcTitle, SourceType.EXPLORE)
-                        }
-                    )
-
-                    AppMainTab.PASSPORT -> PassportProfileScreen(
-                        profile = state.profile,
-                        spots = state.spots,
-                        listsCount = state.lists.size,
-                        tripsCount = state.trips.size,
-                        flights = state.flights,
-                        geoData = geoData,
-                        onToggleCountry = { viewModel.toggleVisitedCountry(it) },
-                        onAddFlight = { viewModel.addTrackedFlight(it) },
-                        onRemoveFlight = { viewModel.removeTrackedFlight(it) },
-                        onAddAiMemory = { viewModel.addAiMemory(it) },
-                        onRemoveAiMemory = { viewModel.removeAiMemory(it) },
-                        onUpdateProfile = { name, bio, unsorted, metric, celsius ->
-                            viewModel.updateProfile(name, bio, unsorted, metric, celsius)
-                        },
-                        onExportBackupUri = { uri -> viewModel.exportBackupToUri(uri) },
-                        onExportBackupJson = { viewModel.exportBackupJson() },
-                        onImportBackupUri = { uri -> viewModel.importBackupFromUri(uri) },
-                        onImportBackupRawJson = { raw -> viewModel.importBackupFromRawJson(raw) },
-                        onSignOut = { viewModel.signOut() },
-                        onShowToast = { viewModel.showToast(it) },
-                        onReplayOnboarding = { viewModel.replayOnboarding() }
-                    )
+                        AppMainTab.PASSPORT -> PassportProfileScreen(
+                            profile = state.profile,
+                            spots = state.spots,
+                            listsCount = state.lists.size,
+                            trips = state.trips,
+                            flights = state.flights,
+                            geoData = geoData,
+                            onToggleCountry = { viewModel.toggleVisitedCountry(it) },
+                            onSelectTheme = { viewModel.setThemePreset(it) },
+                            onSelectMapStyle = { viewModel.setMapStyle(it) },
+                            onCycleWidgetStyle = { viewModel.cycleCountdownWidgetStyle() },
+                            onAddFlight = { viewModel.addTrackedFlight(it) },
+                            onRemoveFlight = { viewModel.removeTrackedFlight(it) },
+                            onAddAiMemory = { viewModel.addAiMemory(it) },
+                            onRemoveAiMemory = { viewModel.removeAiMemory(it) },
+                            onUpdateProfile = { name, bio, homeCity, unsorted, metric, celsius ->
+                                viewModel.updateProfile(name, bio, homeCity, unsorted, metric, celsius)
+                            },
+                            onExportBackupUri = { uri -> viewModel.exportBackupToUri(uri) },
+                            onExportBackupJson = { viewModel.exportBackupJson() },
+                            onImportBackupUri = { uri -> viewModel.importBackupFromUri(uri) },
+                            onImportBackupRawJson = { raw -> viewModel.importBackupFromRawJson(raw) },
+                            onSignOut = { viewModel.signOut() },
+                            onShowToast = { viewModel.showToast(it) },
+                            onReplayOnboarding = { viewModel.replayOnboarding() }
+                        )
+                    }
                 }
 
-                // Floating Frosted Bottom Tab Bar
                 CustomTabBar(
                     activeTab = activeTab,
                     onSelectTab = {
@@ -251,25 +339,34 @@ fun RhymeAppRoot(viewModel: RhymeViewModel) {
             }
         }
 
-        // Universal Add & Import Sheet
         if (showAddImportSheet) {
             AddImportModalSheet(
                 allSpots = state.spots,
                 lists = state.lists,
+                geoData = geoData,
                 initialSharedText = pendingSharedText,
+                initialSharedImages = pendingSharedImages,
                 onConsumeSharedText = { viewModel.consumePendingSharedText() },
+                onConsumeSharedImages = { viewModel.consumePendingSharedImages() },
+                onImportShareCode = { code -> viewModel.importShareCode(code) },
                 onDismiss = { viewModel.setShowAddImportSheet(false) },
                 onStartCreateTrip = { viewModel.setShowCreateTripWizard(true) },
                 onSaveExtractedSpots = { spots, listId, newListName, title, srcType ->
                     viewModel.saveExtractedSpots(spots, listId, newListName, title, srcType)
                 },
                 onSaveAsTrip = { dest, days, spots, title ->
+                    val start = LocalDate.now().plusDays(14)
+                    val end = start.plusDays((days - 1).coerceAtLeast(0).toLong())
+                    val fmt = DateTimeFormatter.ofPattern("MMM d", Locale.US)
                     val newTripId = viewModel.createTripFromWizard(
+                        customTitle = title,
                         destination = dest,
                         dayCount = days,
-                        dateRangeText = "$days Days · Planned",
-                        isFlexibleDates = true,
-                        interests = listOf("Popular"),
+                        startDateIso = start.toString(),
+                        endDateIso = end.toString(),
+                        dateRangeText = "${start.format(fmt)} - ${end.format(fmt)}",
+                        isFlexibleDates = false,
+                        interests = listOf("Imported"),
                         lodging = null,
                         selectedSpots = spots,
                         notes = title,
@@ -281,7 +378,6 @@ fun RhymeAppRoot(viewModel: RhymeViewModel) {
             )
         }
 
-        // Global Spot Detail Sheet
         selectedSpot?.let { spot ->
             SpotDetailSheet(
                 spot = spot,
@@ -289,19 +385,19 @@ fun RhymeAppRoot(viewModel: RhymeViewModel) {
                 trips = state.trips,
                 onDismiss = { viewModel.openSpotDetail(null) },
                 onAssignToList = { listId -> viewModel.assignSpotToList(spot.id, listId) },
-                onAddToTrip = { tripId, dayNum -> viewModel.addSpotToTrip(tripId, spot.id, dayNum) },
-                onSaveNote = { note -> viewModel.updateSpotNote(spot.id, note) },
+                onAddToTrip = { tripId, dayNum -> viewModel.addSpotToTrip(tripId, spot, dayNum) },
+                onSaveDetails = { name, cat, dur, note ->
+                    viewModel.updateSpotDetails(spot.id, name, cat, dur, note)
+                },
                 onDeleteSpot = { viewModel.deleteSpot(spot.id) }
             )
         }
 
-        // Confetti Celebration Overlay
         ConfettiBurstOverlay(
             visible = showConfetti,
             onDone = { viewModel.clearConfetti() }
         )
 
-        // Floating Toast Pill
         RhymeToastPill(
             message = toastMessage,
             onDismiss = { viewModel.clearToast() },

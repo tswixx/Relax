@@ -13,8 +13,8 @@ android {
         applicationId = "travel.rhyme.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.5.0"
+        versionCode = 10
+        versionName = "2.0.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -26,9 +26,9 @@ android {
         if (!keystorePath.isNullOrBlank() && file(keystorePath).exists()) {
             create("releaseCustom") {
                 storeFile = file(keystorePath)
-                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: "rhymeandroid"
-                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "rhyme"
-                keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: "rhymeandroid"
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: "relaxandroid"
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "relax"
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: "relaxandroid"
             }
         }
     }
@@ -40,7 +40,6 @@ android {
         }
         release {
             isMinifyEnabled = false
-            // Always sign release APK so manual workflow artifacts are directly installable
             signingConfig = signingConfigs.findByName("releaseCustom")
                 ?: signingConfigs.getByName("debug")
             proguardFiles(
@@ -92,19 +91,27 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.navigation:navigation-compose:2.8.4")
 
-    // Interactive OpenStreetMap (OSMDroid) - zero API key needed
+    // High-Definition Interactive World Map (OSMDroid + Retina Carto tiles)
     implementation("org.osmdroid:osmdroid-android:6.1.20")
     implementation("androidx.preference:preference-ktx:1.2.1")
 
-    // Coil Image Loading & Caching
+    // OkHttp for Worldwide Geocoding (Photon/Nominatim), Social Video Feeds, oEmbed & Weather
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    // On-Device ML Kit Text Recognition for real Screenshot Place Extraction
+    implementation("com.google.mlkit:text-recognition:16.0.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.8.1")
+
+    // Coil Image Loading & Video Frame Thumbnails
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-video:2.7.0")
 
-    // Media3 ExoPlayer for Reels & Import Guide videos
+    // Media3 ExoPlayer (MP4 + HLS streams for live social travel videos)
     implementation("androidx.media3:media3-exoplayer:1.4.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.4.1")
     implementation("androidx.media3:media3-ui:1.4.1")
 
-    // DataStore & Kotlinx Serialization for persistent offline state
+    // DataStore & Kotlinx Serialization
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
 

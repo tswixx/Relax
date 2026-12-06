@@ -8,7 +8,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,7 +48,6 @@ import travel.rhyme.app.R
 import travel.rhyme.app.model.Collaborator
 import travel.rhyme.app.model.SpotCategory
 import travel.rhyme.app.ui.theme.RhymeColors
-import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
 
@@ -145,7 +143,7 @@ fun CollaboratorAvatarRow(
                     .size(30.dp)
                     .clip(CircleShape)
                     .background(Color(collab.avatarColorHex))
-                    .border(2.dp, Color.White, CircleShape),
+                    .border(2.dp, RhymeColors.SurfaceWhite, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -164,14 +162,14 @@ fun CollaboratorAvatarRow(
                     .clip(CircleShape)
                     .background(RhymeColors.RhymeBlueSoft)
                     .border(1.2.dp, RhymeColors.RhymeBlue, CircleShape)
-                    .clickable(onClick = onAddClick),
+                    .bouncyClickable(haptic = true, onClick = onAddClick),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    painter = painterResource(R.drawable.ic_plus),
+                    painter = painterResource(R.drawable.ic_add_people),
                     contentDescription = "Invite Friends",
                     tint = RhymeColors.RhymeBlue,
-                    modifier = Modifier.size(13.dp)
+                    modifier = Modifier.size(14.dp)
                 )
             }
         }
@@ -188,13 +186,21 @@ fun RhymePrimaryPillButton(
     leadingIcon: (@Composable () -> Unit)? = null,
     badgeCount: Int? = null
 ) {
+    val contentCol = if (backgroundColor == RhymeColors.RhymeBlueSoft) {
+        RhymeColors.RhymeBlueDark
+    } else if (backgroundColor == RhymeColors.DarkPill) {
+        RhymeColors.DarkPillContent
+    } else {
+        Color.White
+    }
+
     Button(
         onClick = onClick,
         enabled = enabled,
         shape = RoundedCornerShape(28.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = backgroundColor,
-            contentColor = Color.White,
+            contentColor = contentCol,
             disabledContainerColor = RhymeColors.SurfaceMuted,
             disabledContentColor = RhymeColors.InkTertiary
         ),
@@ -217,14 +223,14 @@ fun RhymePrimaryPillButton(
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.22f))
+                        .background(contentCol.copy(alpha = 0.2f))
                         .padding(horizontal = 8.dp, vertical = 2.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = badgeCount.toString(),
                         style = MaterialTheme.typography.labelMedium,
-                        color = Color.White,
+                        color = contentCol,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -236,27 +242,39 @@ fun RhymePrimaryPillButton(
 @Composable
 fun RhymeScannerView(
     title: String,
-    subtitle: String = "Scanning for location data.",
-    onFinished: () -> Unit
+    subtitle: String = "Extracting real places & coordinates...",
+    isDoneExternal: Boolean? = null,
+    onFinished: () -> Unit = {}
 ) {
-    var progress by remember { mutableFloatStateOf(0.02f) }
+    var progress by remember { mutableFloatStateOf(0.08f) }
     var notifyDone by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        val steps = 28
-        for (i in 1..steps) {
-            delay(65)
-            progress = (i.toFloat() / steps.toFloat()).coerceAtMost(1f)
+    LaunchedEffect(isDoneExternal) {
+        if (isDoneExternal == null) {
+            val steps = 24
+            for (i in 1..steps) {
+                delay(55)
+                progress = (i.toFloat() / steps.toFloat()).coerceAtMost(1f)
+            }
+            delay(350)
+            onFinished()
+        } else if (!isDoneExternal) {
+            while (progress < 0.9f) {
+                delay(120)
+                progress = (progress + 0.04f).coerceAtMost(0.9f)
+            }
+        } else {
+            progress = 1f
+            delay(320)
+            onFinished()
         }
-        delay(420)
-        onFinished()
     }
 
     val infinite = rememberInfiniteTransition(label = "scannerFloat")
     val floatOffset by infinite.animateFloat(
         initialValue = -7f,
         targetValue = 7f,
-        animationSpec = infiniteRepeatable(tween(1300, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        animationSpec = infiniteRepeatable(tween(1200, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "floatY"
     )
 
@@ -265,14 +283,13 @@ fun RhymeScannerView(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 28.dp),
+            .padding(horizontal = 24.dp, vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // 3D Floating Icons + Corner Scan Brackets (matching ImportMapsList.mp4 00:11-00:16)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(190.dp),
+                .height(180.dp),
             contentAlignment = Alignment.Center
         ) {
             if (!isDone) {
@@ -282,7 +299,7 @@ fun RhymeScannerView(
                     modifier = Modifier
                         .align(Alignment.CenterStart)
                         .offset(x = 8.dp, y = floatOffset.dp)
-                        .size(72.dp)
+                        .size(70.dp)
                 )
                 Image(
                     painter = painterResource(R.drawable.flow3d_statue),
@@ -290,33 +307,28 @@ fun RhymeScannerView(
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .offset(x = (-8).dp, y = (-floatOffset).dp)
-                        .size(74.dp)
+                        .size(72.dp)
                 )
             }
 
-            // Center scanner bracket box
             Box(
-                modifier = Modifier.size(136.dp),
+                modifier = Modifier.size(132.dp),
                 contentAlignment = Alignment.Center
             ) {
-                val bracketColor = if (isDone) Color(0xFFD6F5DF) else Color(0xFFE8EAEE)
+                val bracketColor = if (isDone) RhymeColors.SuccessGreen.copy(alpha = 0.4f) else RhymeColors.BorderSubtle
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val stroke = 4.dp.toPx()
-                    val len = 28.dp.toPx()
                     val r = 20.dp.toPx()
-                    // Four rounded corners
                     drawArc(bracketColor, 180f, 90f, false, Offset(0f, 0f), Size(r * 2, r * 2), style = Stroke(stroke, cap = StrokeCap.Round))
                     drawArc(bracketColor, 270f, 90f, false, Offset(size.width - r * 2, 0f), Size(r * 2, r * 2), style = Stroke(stroke, cap = StrokeCap.Round))
                     drawArc(bracketColor, 90f, 90f, false, Offset(0f, size.height - r * 2), Size(r * 2, r * 2), style = Stroke(stroke, cap = StrokeCap.Round))
                     drawArc(bracketColor, 0f, 90f, false, Offset(size.width - r * 2, size.height - r * 2), Size(r * 2, r * 2), style = Stroke(stroke, cap = StrokeCap.Round))
-                    drawLine(bracketColor, Offset(r, 0f), Offset(len, 0f), stroke, StrokeCap.Round)
-                    drawLine(bracketColor, Offset(0f, r), Offset(0f, len), stroke, StrokeCap.Round)
                 }
 
                 if (isDone) {
                     Box(
                         modifier = Modifier
-                            .size(72.dp)
+                            .size(70.dp)
                             .clip(RoundedCornerShape(20.dp))
                             .background(RhymeColors.SuccessGreen),
                         contentAlignment = Alignment.Center
@@ -325,7 +337,7 @@ fun RhymeScannerView(
                             imageVector = Icons.Rounded.Check,
                             contentDescription = "Complete",
                             tint = Color.White,
-                            modifier = Modifier.size(40.dp)
+                            modifier = Modifier.size(38.dp)
                         )
                     }
                 } else {
@@ -333,36 +345,35 @@ fun RhymeScannerView(
                         painter = painterResource(R.drawable.flow3d_map),
                         contentDescription = null,
                         modifier = Modifier
-                            .size(84.dp)
+                            .size(82.dp)
                             .offset(y = (floatOffset * 0.5f).dp)
                     )
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(14.dp))
 
         Text(
-            text = if (isDone) "Ready to explore!" else title,
+            text = if (isDone) "Places matched on map!" else title,
             style = MaterialTheme.typography.headlineMedium,
             color = RhymeColors.InkPrimary
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = if (isDone) "Matched places on your map" else subtitle,
+            text = if (isDone) "Verified coordinates & details" else subtitle,
             style = MaterialTheme.typography.bodyMedium,
             color = RhymeColors.InkSecondary
         )
 
-        Spacer(modifier = Modifier.height(26.dp))
+        Spacer(modifier = Modifier.height(22.dp))
 
-        // Progress label & bar
         Row(
             modifier = Modifier.fillMaxWidth(0.84f),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "Importing",
+                text = "Geocoding",
                 style = MaterialTheme.typography.labelMedium,
                 color = RhymeColors.InkSecondary
             )
@@ -390,9 +401,8 @@ fun RhymeScannerView(
             )
         }
 
-        Spacer(modifier = Modifier.height(32.dp))
+        Spacer(modifier = Modifier.height(26.dp))
 
-        // Bottom "Get notified when done" card
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -419,7 +429,7 @@ fun RhymeScannerView(
                 }
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "Rhyme will save in the background",
+                    text = "Relax saves your places automatically",
                     style = MaterialTheme.typography.bodySmall,
                     color = RhymeColors.InkSecondary
                 )
@@ -428,13 +438,13 @@ fun RhymeScannerView(
                 modifier = Modifier
                     .clip(RoundedCornerShape(20.dp))
                     .background(if (notifyDone) RhymeColors.SuccessGreen else RhymeColors.DarkPill)
-                    .clickable { notifyDone = !notifyDone }
+                    .bouncyClickable { notifyDone = !notifyDone }
                     .padding(horizontal = 14.dp, vertical = 8.dp)
             ) {
                 Text(
                     text = if (notifyDone) "Active" else "Confirm",
                     style = MaterialTheme.typography.labelMedium,
-                    color = Color.White,
+                    color = if (notifyDone) Color.White else RhymeColors.DarkPillContent,
                     fontWeight = FontWeight.SemiBold
                 )
             }
@@ -511,22 +521,22 @@ fun RhymeToastPill(
 ) {
     LaunchedEffect(message) {
         if (message != null) {
-            delay(2300)
+            delay(2400)
             onDismiss()
         }
     }
 
     AnimatedVisibility(
         visible = message != null,
-        enter = fadeIn() + slideInVertically { -it / 2 },
-        exit = fadeOut() + slideOutVertically { -it / 2 },
+        enter = fadeIn() + slideInVertically(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) { -it },
+        exit = fadeOut() + slideOutVertically { -it },
         modifier = modifier
     ) {
         Row(
             modifier = Modifier
                 .shadow(14.dp, RoundedCornerShape(28.dp))
                 .clip(RoundedCornerShape(28.dp))
-                .background(Color.White)
+                .background(RhymeColors.SurfaceWhite)
                 .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(28.dp))
                 .padding(horizontal = 18.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,

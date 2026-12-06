@@ -4,7 +4,6 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -22,10 +21,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import travel.rhyme.app.R
 import travel.rhyme.app.model.Spot
+import travel.rhyme.app.model.SpotCategory
 import travel.rhyme.app.model.SpotList
 import travel.rhyme.app.model.Trip
-import travel.rhyme.app.ui.components.CategoryBadgePill
-import travel.rhyme.app.ui.components.SpotImageThumbnail
+import travel.rhyme.app.ui.components.*
 import travel.rhyme.app.ui.theme.CaveatFamily
 import travel.rhyme.app.ui.theme.RhymeColors
 
@@ -38,17 +37,29 @@ fun SpotDetailSheet(
     onDismiss: () -> Unit,
     onAssignToList: (String) -> Unit,
     onAddToTrip: (String, Int?) -> Unit,
-    onSaveNote: (String) -> Unit,
+    onSaveDetails: (name: String, category: SpotCategory, durationMins: Int, note: String) -> Unit,
     onDeleteSpot: () -> Unit
 ) {
     val context = LocalContext.current
+    var editableName by remember(spot.id) { mutableStateOf(spot.name) }
+    var selectedCategory by remember(spot.id) { mutableStateOf(spot.category) }
+    var durationMins by remember(spot.id) { mutableIntStateOf(spot.defaultDurationMinutes) }
     var noteText by remember(spot.id) { mutableStateOf(spot.personalNote) }
-    var showListPicker by remember { mutableStateOf(false) }
-    var showTripPicker by remember { mutableStateOf(false) }
+
+    var showCategorySheet by remember { mutableStateOf(false) }
+    var showDurationWheel by remember { mutableStateOf(false) }
+    var showListSheet by remember { mutableStateOf(false) }
+    var showTripSheet by remember { mutableStateOf(false) }
+
+    val durationOptions = remember { listOf(30, 45, 60, 75, 90, 120, 150, 180, 240, 300) }
+    val hasEdits = editableName != spot.name ||
+        selectedCategory != spot.category ||
+        durationMins != spot.defaultDurationMinutes ||
+        noteText != spot.personalNote
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = Color.White,
+        containerColor = RhymeColors.SurfaceWhite,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
         Column(
@@ -62,11 +73,11 @@ fun SpotDetailSheet(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(210.dp)
+                    .height(205.dp)
             ) {
                 SpotImageThumbnail(
                     imageUrl = spot.imageUrl,
-                    category = spot.category,
+                    category = selectedCategory,
                     cornerRadius = 22.dp,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -75,12 +86,12 @@ fun SpotDetailSheet(
                         .align(Alignment.TopStart)
                         .padding(12.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(Color.White.copy(alpha = 0.92f))
+                        .background(RhymeColors.SurfaceWhite.copy(alpha = 0.92f))
                         .padding(horizontal = 10.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(text = spot.flag, fontSize = 14.sp)
+                    CountryIsoBadge(spot.countryCode)
                     Text(
                         text = "${spot.city}, ${spot.country}",
                         style = MaterialTheme.typography.labelMedium,
@@ -96,47 +107,126 @@ fun SpotDetailSheet(
                         .background(Color(0xDD1C1C1E))
                         .padding(horizontal = 10.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    Text("★", color = Color(0xFFFFD60A), fontSize = 13.sp)
+                    Icon(
+                        painter = painterResource(R.drawable.ic_star_filled),
+                        contentDescription = null,
+                        tint = Color(0xFFFFB800),
+                        modifier = Modifier.size(13.dp)
+                    )
                     Text(
-                        text = "${spot.rating} (${spot.reviewCountText})",
+                        text = "${String.format(java.util.Locale.US, "%.1f", spot.rating)} · ${spot.reviewCountText}",
                         style = MaterialTheme.typography.labelMedium,
                         color = Color.White
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
+            // Tappable Category Pill + Duration Wheel Trigger + Source Link
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                CategoryBadgePill(category = spot.category)
-                Text(
-                    text = "Saved from ${spot.sourceType.displayName}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = RhymeColors.InkSecondary
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(modifier = Modifier.bouncyClickable(haptic = true) { showCategorySheet = true }) {
+                        CategoryBadgePill(category = selectedCategory)
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(RhymeColors.SurfaceMuted)
+                            .bouncyClickable(haptic = true) { showDurationWheel = !showDurationWheel }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_clock),
+                            contentDescription = null,
+                            tint = RhymeColors.RhymeBlue,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        val hrs = durationMins / 60
+                        val mins = durationMins % 60
+                        val durLabel = if (hrs > 0 && mins > 0) "${hrs}h ${mins}m" else if (hrs > 0) "${hrs}h" else "${mins}m"
+                        Text(durLabel, style = MaterialTheme.typography.labelSmall, color = RhymeColors.InkPrimary)
+                    }
+                }
+
+                if (spot.sourceUrl.isNotBlank()) {
+                    TextButton(
+                        onClick = {
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(spot.sourceUrl))) }
+                        }
+                    ) {
+                        Text("Open ${spot.sourceType.displayName} →", style = MaterialTheme.typography.labelMedium, color = RhymeColors.RhymeBlue)
+                    }
+                } else {
+                    Text(
+                        text = spot.sourceType.displayName,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = RhymeColors.InkSecondary
+                    )
+                }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            if (showDurationWheel) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(RhymeColors.SurfaceElevated)
+                        .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(18.dp))
+                        .padding(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text("Scroll to adjust visit duration", style = MaterialTheme.typography.labelMedium, color = RhymeColors.InkSecondary)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    RelaxWheelPicker(
+                        items = durationOptions,
+                        selectedIndex = durationOptions.indexOf(durationMins).let { if (it >= 0) it else 3 },
+                        onSelectedIndexChange = { idx -> durationMins = durationOptions[idx] },
+                        itemLabel = { m ->
+                            val h = m / 60
+                            val rem = m % 60
+                            if (h > 0 && rem > 0) "${h}h ${rem}m" else if (h > 0) "${h} hr" else "${m} min"
+                        },
+                        visibleCount = 3,
+                        modifier = Modifier.fillMaxWidth(0.7f)
+                    )
+                }
+            }
 
-            Text(
-                text = spot.name,
-                style = MaterialTheme.typography.headlineMedium,
-                color = RhymeColors.InkPrimary
-            )
             Spacer(modifier = Modifier.height(6.dp))
+
+            // Editable Place Name so user can customize any pinned or imported spot
+            OutlinedTextField(
+                value = editableName,
+                onValueChange = { editableName = it },
+                textStyle = MaterialTheme.typography.headlineSmall.copy(color = RhymeColors.InkPrimary),
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = RhymeColors.RhymeBlue,
+                    unfocusedBorderColor = Color.Transparent,
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+
             Text(
                 text = spot.description,
                 style = MaterialTheme.typography.bodyLarge,
                 color = RhymeColors.InkSecondary
             )
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             // Action Buttons Bar: Directions · Add to List · Add to Trip
             Row(
@@ -145,10 +235,8 @@ fun SpotDetailSheet(
             ) {
                 Button(
                     onClick = {
-                        val uri = Uri.parse("geo:${spot.lat},${spot.lng}?q=${Uri.encode("${spot.name}, ${spot.city}")}")
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, uri))
-                        }
+                        val uri = Uri.parse("geo:${spot.lat},${spot.lng}?q=${Uri.encode("${editableName}, ${spot.city}")}")
+                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
                     },
                     shape = RoundedCornerShape(18.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = RhymeColors.RhymeBlue),
@@ -160,98 +248,29 @@ fun SpotDetailSheet(
                 }
 
                 OutlinedButton(
-                    onClick = { showListPicker = !showListPicker; showTripPicker = false },
+                    onClick = { showListSheet = true },
                     shape = RoundedCornerShape(18.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Rounded.BookmarkBorder, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Add to List", style = MaterialTheme.typography.labelLarge)
+                    Icon(painter = painterResource(R.drawable.ic_tab_spot), contentDescription = null, tint = RhymeColors.InkPrimary, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("To List", style = MaterialTheme.typography.labelLarge, color = RhymeColors.InkPrimary)
                 }
 
                 OutlinedButton(
-                    onClick = { showTripPicker = !showTripPicker; showListPicker = false },
+                    onClick = { showTripSheet = true },
                     shape = RoundedCornerShape(18.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Rounded.CardTravel, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("To Trip", style = MaterialTheme.typography.labelLarge)
-                }
-            }
-
-            if (showListPicker) {
-                Spacer(modifier = Modifier.height(12.dp))
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(RhymeColors.SurfaceMuted)
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text("Choose a list", style = MaterialTheme.typography.titleSmall)
-                    lists.forEach { list ->
-                        val inList = list.id in spot.listIds
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color.White)
-                                .clickable {
-                                    onAssignToList(list.id)
-                                    showListPicker = false
-                                }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(list.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            if (inList) {
-                                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = RhymeColors.RhymeBlue, modifier = Modifier.size(18.dp))
-                            } else {
-                                Icon(Icons.Rounded.AddCircleOutline, contentDescription = null, tint = RhymeColors.InkTertiary, modifier = Modifier.size(18.dp))
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (showTripPicker) {
-                Spacer(modifier = Modifier.height(12.dp))
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(RhymeColors.SurfaceMuted)
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text("Add to Trip", style = MaterialTheme.typography.titleSmall)
-                    trips.forEach { trip ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color.White)
-                                .clickable {
-                                    onAddToTrip(trip.id, 1)
-                                    showTripPicker = false
-                                }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("${trip.flag} ${trip.title}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            Text("Day 1 +", style = MaterialTheme.typography.labelMedium, color = RhymeColors.RhymeBlue)
-                        }
-                    }
+                    Icon(painter = painterResource(R.drawable.ic_tab_trip), contentDescription = null, tint = RhymeColors.InkPrimary, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("To Trip", style = MaterialTheme.typography.labelLarge, color = RhymeColors.InkPrimary)
                 }
             }
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Address & Operating Hours Card
+            // Address & Coordinates Card
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -261,12 +280,16 @@ fun SpotDetailSheet(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Rounded.Place, contentDescription = null, tint = RhymeColors.RhymeBlue, modifier = Modifier.size(18.dp))
+                    Icon(painter = painterResource(R.drawable.ic_map_pin), contentDescription = null, tint = RhymeColors.RhymeBlue, modifier = Modifier.size(17.dp))
                     Text(spot.address, style = MaterialTheme.typography.bodyMedium, color = RhymeColors.InkPrimary)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Rounded.Schedule, contentDescription = null, tint = RhymeColors.SuccessGreen, modifier = Modifier.size(18.dp))
-                    Text(spot.hoursText, style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)
+                    Icon(painter = painterResource(R.drawable.ic_clock), contentDescription = null, tint = RhymeColors.SuccessGreen, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = String.format(java.util.Locale.US, "%s · %.4f, %.4f", spot.hoursText, spot.lat, spot.lng),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RhymeColors.InkSecondary
+                    )
                 }
             }
 
@@ -286,21 +309,25 @@ fun SpotDetailSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "My Notes",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = RhymeColors.WarmNoteAccent
-                    )
-                    if (noteText != spot.personalNote) {
-                        TextButton(onClick = { onSaveNote(noteText) }) {
-                            Text("Save notes", color = RhymeColors.WarmNoteAccent, fontWeight = FontWeight.Bold)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(painter = painterResource(R.drawable.ic_feather_note), contentDescription = null, tint = RhymeColors.WarmNoteAccent, modifier = Modifier.size(16.dp))
+                        Text("My Notes", style = MaterialTheme.typography.titleSmall, color = RhymeColors.WarmNoteAccent)
+                    }
+                    if (hasEdits) {
+                        Button(
+                            onClick = { onSaveDetails(editableName, selectedCategory, durationMins, noteText) },
+                            colors = ButtonDefaults.buttonColors(containerColor = RhymeColors.RhymeBlue),
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                        ) {
+                            Text("Save Changes", style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }
                 OutlinedTextField(
                     value = noteText,
                     onValueChange = { noteText = it },
-                    placeholder = { Text("What do you want to note? (e.g. must-order dish, best photo angle)") },
+                    placeholder = { Text("Add your personal note, reservation time, or tip...") },
                     textStyle = TextStyle(fontFamily = CaveatFamily, fontSize = 21.sp, color = RhymeColors.InkPrimary),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = Color.Transparent,
@@ -312,12 +339,9 @@ fun SpotDetailSheet(
                 )
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
-            ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(
                     onClick = onDeleteSpot,
                     colors = ButtonDefaults.textButtonColors(contentColor = RhymeColors.DangerRed)
@@ -329,5 +353,55 @@ fun SpotDetailSheet(
             }
             Spacer(modifier = Modifier.height(12.dp))
         }
+    }
+
+    if (showCategorySheet) {
+        RelaxSelectionSheet(
+            title = "Place Category",
+            options = SpotCategory.entries.map { cat ->
+                SheetOptionItem(cat, cat.label, "Filterable on your map & lists", cat.iconRes)
+            },
+            selectedValue = selectedCategory,
+            onSelect = {
+                selectedCategory = it
+                onSaveDetails(editableName, it, durationMins, noteText)
+            },
+            onDismiss = { showCategorySheet = false }
+        )
+    }
+
+    if (showListSheet) {
+        RelaxSelectionSheet(
+            title = if (lists.isEmpty()) "Create a list in Spots tab first" else "Save to List",
+            options = lists.map { l ->
+                SheetOptionItem(l.id, l.name, l.subtitle, R.drawable.ic_tab_spot)
+            },
+            selectedValue = spot.listIds.firstOrNull(),
+            onSelect = { onAssignToList(it) },
+            onDismiss = { showListSheet = false }
+        )
+    }
+
+    if (showTripSheet) {
+        RelaxSelectionSheet(
+            title = if (trips.isEmpty()) "Create a trip first" else "Add to Trip",
+            options = trips.flatMap { trip ->
+                if (trip.days.isEmpty()) {
+                    listOf(SheetOptionItem(trip.id to null, trip.title, "Add to Unplanned", R.drawable.ic_tab_trip))
+                } else {
+                    trip.days.map { d ->
+                        SheetOptionItem(
+                            trip.id to d.dayNumber,
+                            "${trip.title} · Day ${d.dayNumber}",
+                            d.areaTitle,
+                            R.drawable.ic_calendar
+                        )
+                    }
+                }
+            },
+            selectedValue = null,
+            onSelect = { (tripId, dayNum) -> onAddToTrip(tripId, dayNum) },
+            onDismiss = { showTripSheet = false }
+        )
     }
 }

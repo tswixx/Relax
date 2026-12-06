@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -28,14 +29,17 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import travel.rhyme.app.R
+import travel.rhyme.app.data.BundledGeoData
 import travel.rhyme.app.data.DestinationOption
-import travel.rhyme.app.data.SeedCatalog
 import travel.rhyme.app.data.SmartLocationParser
+import travel.rhyme.app.data.SocialMediaService
+import travel.rhyme.app.data.WorldPlacesService
 import travel.rhyme.app.model.*
 import travel.rhyme.app.ui.components.*
 import travel.rhyme.app.ui.theme.RhymeColors
@@ -47,6 +51,7 @@ private enum class ImportFlowMode {
     NOTES,
     SCREENSHOT,
     MAPS_LIST,
+    SHARE_CODE,
     MANUAL_PLACE,
     SCANNING,
     REVIEW
@@ -57,37 +62,47 @@ private enum class ImportFlowMode {
 fun AddImportModalSheet(
     allSpots: List<Spot>,
     lists: List<SpotList>,
+    geoData: BundledGeoData,
     initialSharedText: String?,
+    initialSharedImages: List<Uri>,
     onConsumeSharedText: () -> Unit,
+    onConsumeSharedImages: () -> Unit,
+    onImportShareCode: (String) -> Boolean,
     onDismiss: () -> Unit,
     onStartCreateTrip: () -> Unit,
     onSaveExtractedSpots: (List<Spot>, String?, String?, String, SourceType) -> Unit,
     onSaveAsTrip: (DestinationOption, Int, List<Spot>, String) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     var mode by remember {
         mutableStateOf(
-            if (!initialSharedText.isNullOrBlank()) {
-                if (initialSharedText.contains("http", true)) ImportFlowMode.LINK else ImportFlowMode.NOTES
-            } else ImportFlowMode.MENU
+            when {
+                initialSharedImages.isNotEmpty() -> ImportFlowMode.SCREENSHOT
+                !initialSharedText.isNullOrBlank() -> {
+                    if (initialSharedText.contains("http", true)) ImportFlowMode.LINK else ImportFlowMode.NOTES
+                }
+                else -> ImportFlowMode.MENU
+            }
         )
     }
 
     var textInput by remember { mutableStateOf(initialSharedText.orEmpty()) }
     var activeSourceType by remember { mutableStateOf(SourceType.NOTES) }
     var extractedTitle by remember { mutableStateOf("") }
+    var isExtractionDone by remember { mutableStateOf(false) }
     val extractedSpots = remember { mutableStateListOf<Spot>() }
     val selectedReviewIds = remember { mutableStateListOf<String>() }
 
-    // Screenshot picker state
-    val pickedImageUris = remember { mutableStateListOf<Uri>() }
-    val selectedPresetPhotos = remember { mutableStateListOf(0, 1, 2, 3) }
+    val pickedImageUris = remember { mutableStateListOf<Uri>().apply { addAll(initialSharedImages) } }
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 9)
     ) { uris ->
-        pickedImageUris.clear()
-        pickedImageUris.addAll(uris)
+        if (uris.isNotEmpty()) {
+            pickedImageUris.clear()
+            pickedImageUris.addAll(uris)
+        }
     }
 
     LaunchedEffect(initialSharedText) {
@@ -97,20 +112,63 @@ fun AddImportModalSheet(
         }
     }
 
-    fun runExtraction(input: String, source: SourceType) {
+    LaunchedEffect(initialSharedImages) {
+        if (initialSharedImages.isNotEmpty()) {
+            pickedImageUris.clear()
+            pickedImageUris.addAll(initialSharedImages)
+            onConsumeSharedImages()
+        }
+    }
+
+    fun runRealExtraction(input: String, source: SourceType) {
+        if (input.isBlank()) return
         activeSourceType = source
-        val (title, parsed) = SmartLocationParser.extractSpotsFromText(input, source, allSpots)
-        extractedTitle = title
-        extractedSpots.clear()
-        extractedSpots.addAll(parsed)
-        selectedReviewIds.clear()
-        selectedReviewIds.addAll(parsed.map { it.id })
+        isExtractionDone = false
         mode = ImportFlowMode.SCANNING
+        scope.launch {
+            val (title, parsed) = SmartLocationParser.extractSpotsFromAnyInput(
+                rawInput = input,
+                sourceType = source,
+                geoData = geoData,
+                existingCatalog = allSpots
+            )
+            extractedTitle = title
+            extractedSpots.clear()
+            extractedSpots.addAll(parsed)
+            selectedReviewIds.clear()
+            selectedReviewIds.addAll(parsed.map { it.id })
+            isExtractionDone = true
+        }
+    }
+
+    fun runScreenshotOcrExtraction() {
+        if (pickedImageUris.isEmpty() && textInput.isBlank()) return
+        activeSourceType = SourceType.SCREENSHOT
+        isExtractionDone = false
+        mode = ImportFlowMode.SCANNING
+        scope.launch {
+            val ocrText = if (pickedImageUris.isNotEmpty()) {
+                SocialMediaService.extractTextFromScreenshots(context, pickedImageUris.toList())
+            } else ""
+            val combined = listOf(ocrText, textInput).filter { it.isNotBlank() }.joinToString("\n")
+            val (title, parsed) = SmartLocationParser.extractSpotsFromAnyInput(
+                rawInput = combined,
+                sourceType = SourceType.SCREENSHOT,
+                geoData = geoData,
+                existingCatalog = allSpots
+            )
+            extractedTitle = title.ifBlank { "Scanned Screenshots (${pickedImageUris.size})" }
+            extractedSpots.clear()
+            extractedSpots.addAll(parsed)
+            selectedReviewIds.clear()
+            selectedReviewIds.addAll(parsed.map { it.id })
+            isExtractionDone = true
+        }
     }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = Color.White,
+        containerColor = RhymeColors.SurfaceWhite,
         dragHandle = null,
         shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)
     ) {
@@ -127,13 +185,20 @@ fun AddImportModalSheet(
                         mode = ImportFlowMode.LINK
                     },
                     onSelectNotes = {
-                        textInput = "Italy trip 2026\n• The Colosseum\n• The Pantheon\n• Trevi Fountain\n• Vatican Museums\n• Piazza di Spagna"
+                        textInput = ""
                         mode = ImportFlowMode.NOTES
                     },
-                    onSelectScreenshot = { mode = ImportFlowMode.SCREENSHOT },
+                    onSelectScreenshot = {
+                        textInput = ""
+                        mode = ImportFlowMode.SCREENSHOT
+                    },
                     onSelectMapsList = {
-                        textInput = "https://maps.app.goo.gl/tokyoeats"
+                        textInput = ""
                         mode = ImportFlowMode.MAPS_LIST
+                    },
+                    onSelectShareCode = {
+                        textInput = ""
+                        mode = ImportFlowMode.SHARE_CODE
                     },
                     onSelectManualPlace = { mode = ImportFlowMode.MANUAL_PLACE },
                     onCreateTrip = {
@@ -152,20 +217,27 @@ fun AddImportModalSheet(
                         if (!clip.isNullOrBlank()) textInput = clip
                     },
                     onBack = { mode = ImportFlowMode.MENU },
-                    onExtract = { runExtraction(textInput, SourceType.NOTES) }
+                    onExtract = { runRealExtraction(textInput, SourceType.NOTES) }
                 )
 
                 ImportFlowMode.LINK -> ImportLinkStep(
                     urlText = textInput,
                     onUrlChange = { textInput = it },
+                    onPasteClipboard = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        val clip = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                        if (!clip.isNullOrBlank()) textInput = clip
+                    },
                     onBack = { mode = ImportFlowMode.MENU },
                     onExtract = {
                         val st = when {
                             textInput.contains("tiktok", true) -> SourceType.TIKTOK
                             textInput.contains("instagram", true) -> SourceType.INSTAGRAM
+                            textInput.contains("youtube", true) || textInput.contains("youtu.be", true) -> SourceType.YOUTUBE
+                            textInput.contains("maps", true) -> SourceType.GOOGLE_MAPS
                             else -> SourceType.WEB
                         }
-                        runExtraction(textInput.ifBlank { "https://instagram.com/reel/paris-guide" }, st)
+                        runRealExtraction(textInput, st)
                     }
                 )
 
@@ -173,42 +245,57 @@ fun AddImportModalSheet(
                     urlText = textInput,
                     onUrlChange = { textInput = it },
                     onBack = { mode = ImportFlowMode.MENU },
-                    onExtract = { runExtraction(textInput.ifBlank { "https://maps.app.goo.gl/tokyoeats" }, SourceType.GOOGLE_MAPS) }
+                    onExtract = { runRealExtraction(textInput, SourceType.GOOGLE_MAPS) }
+                )
+
+                ImportFlowMode.SHARE_CODE -> ImportShareCodeStep(
+                    codeText = textInput,
+                    onCodeChange = { textInput = it },
+                    onPasteClipboard = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        val clip = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                        if (!clip.isNullOrBlank()) textInput = clip
+                    },
+                    onBack = { mode = ImportFlowMode.MENU },
+                    onJoin = {
+                        if (onImportShareCode(textInput)) {
+                            onDismiss()
+                        }
+                    }
                 )
 
                 ImportFlowMode.SCREENSHOT -> ImportScreenshotStep(
                     pickedUris = pickedImageUris,
-                    selectedPresets = selectedPresetPhotos,
-                    onTogglePreset = { idx ->
-                        if (idx in selectedPresetPhotos) selectedPresetPhotos.remove(idx) else selectedPresetPhotos.add(idx)
-                    },
+                    captionHint = textInput,
+                    onCaptionHintChange = { textInput = it },
                     onLaunchGallery = {
                         photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     },
+                    onClearPicked = { pickedImageUris.clear() },
                     onBack = { mode = ImportFlowMode.MENU },
-                    onExtract = {
-                        runExtraction(
-                            "The 8 most iconic places to visit in Rome\n• The Colosseum\n• The Pantheon\n• Trevi Fountain\n• Piazza di Spagna\n• Mercato di Campo de' Fiori\n• Vatican Museums",
-                            SourceType.SCREENSHOT
-                        )
-                    }
+                    onExtract = { runScreenshotOcrExtraction() }
                 )
 
                 ImportFlowMode.MANUAL_PLACE -> ManualAddPlaceStep(
+                    geoData = geoData,
+                    lists = lists,
                     onBack = { mode = ImportFlowMode.MENU },
-                    onSaveManualSpot = { newSpot ->
-                        onSaveExtractedSpots(listOf(newSpot), lists.firstOrNull()?.id, null, "Added manually", SourceType.MANUAL)
+                    onSaveManualSpot = { newSpot, chosenListId ->
+                        onSaveExtractedSpots(listOf(newSpot), chosenListId, null, "Added by You", SourceType.MANUAL)
                         onDismiss()
                     }
                 )
 
                 ImportFlowMode.SCANNING -> RhymeScannerView(
                     title = when (activeSourceType) {
-                        SourceType.GOOGLE_MAPS -> "Importing your list..."
-                        SourceType.NOTES -> "Reading your notes..."
-                        SourceType.SCREENSHOT -> "Scanning screenshots..."
-                        else -> "Detecting spots..."
+                        SourceType.GOOGLE_MAPS -> "Reading Google Maps link..."
+                        SourceType.NOTES -> "Geocoding places in your notes..."
+                        SourceType.SCREENSHOT -> "Running OCR on screenshots..."
+                        SourceType.TIKTOK, SourceType.INSTAGRAM, SourceType.YOUTUBE -> "Matching places from video..."
+                        else -> "Geocoding real places..."
                     },
+                    subtitle = "Fetching exact coordinates & city context worldwide",
+                    isDoneExternal = isExtractionDone,
                     onFinished = { mode = ImportFlowMode.REVIEW }
                 )
 
@@ -228,11 +315,22 @@ fun AddImportModalSheet(
                         onSaveExtractedSpots(chosen, chosenListId, newListName, extractedTitle, activeSourceType)
                         onDismiss()
                     },
-                    onSaveThreeDayTrip = { dayCount ->
+                    onSaveTripFromExtracted = { dayCount ->
                         val chosen = extractedSpots.filter { it.id in selectedReviewIds }
-                        val mainCity = chosen.firstOrNull()?.city ?: "Rome"
-                        val dest = SeedCatalog.popularDestinations.firstOrNull { it.city.equals(mainCity, true) }
-                            ?: SeedCatalog.popularDestinations.first()
+                        val lead = chosen.firstOrNull()
+                        val dest = if (lead != null) {
+                            DestinationOption(
+                                city = lead.city,
+                                subtitle = lead.country,
+                                country = lead.country,
+                                countryCode = lead.countryCode,
+                                lat = lead.lat,
+                                lng = lead.lng,
+                                coverUrl = lead.imageUrl.ifBlank { geoData.countryPhotos[lead.countryCode]?.url.orEmpty() }
+                            )
+                        } else {
+                            DestinationOption("Custom Trip", "", "International", "", 0.0, 0.0)
+                        }
                         onSaveAsTrip(dest, dayCount, chosen, extractedTitle)
                         onDismiss()
                     }
@@ -248,6 +346,7 @@ private fun ImportMainMenu(
     onSelectNotes: () -> Unit,
     onSelectScreenshot: () -> Unit,
     onSelectMapsList: () -> Unit,
+    onSelectShareCode: () -> Unit,
     onSelectManualPlace: () -> Unit,
     onCreateTrip: () -> Unit,
     onDismiss: () -> Unit
@@ -264,19 +363,18 @@ private fun ImportMainMenu(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column {
-                Text("Save & Plan", style = MaterialTheme.typography.headlineSmall)
-                Text("Import spots from anywhere or start a trip", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)
+                Text("Save & Plan", style = MaterialTheme.typography.headlineSmall, color = RhymeColors.InkPrimary)
+                Text("Match places from any link, screenshot, or search", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)
             }
             IconButton(onClick = onDismiss) {
-                Icon(Icons.Rounded.Close, contentDescription = "Close")
+                Icon(Icons.Rounded.Close, contentDescription = "Close", tint = RhymeColors.InkPrimary)
             }
         }
 
-        // 2x2 Grid of Import Options
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             ImportOptionTile(
                 title = "Import via Link",
-                subtitle = "TikTok, IG & blogs",
+                subtitle = "TikTok, YouTube, IG & blogs",
                 iconRes = R.drawable.ic_import_url,
                 bg = RhymeColors.RhymeBlueSoft,
                 onClick = onSelectLink,
@@ -284,7 +382,7 @@ private fun ImportMainMenu(
             )
             ImportOptionTile(
                 title = "Import Notes",
-                subtitle = "Turn text lists into trips",
+                subtitle = "Geocode your text lists",
                 iconRes = R.drawable.ic_import_notes,
                 bg = RhymeColors.WarmNoteBg,
                 onClick = onSelectNotes,
@@ -294,16 +392,16 @@ private fun ImportMainMenu(
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             ImportOptionTile(
-                title = "Screenshots",
-                subtitle = "Upload · Scan · Save",
+                title = "Screenshots OCR",
+                subtitle = "Scan saved photos for places",
                 iconRes = R.drawable.ic_import_image,
                 bg = RhymeColors.CatAttractionsBg,
                 onClick = onSelectScreenshot,
                 modifier = Modifier.weight(1f)
             )
             ImportOptionTile(
-                title = "Google Maps List",
-                subtitle = "Paste shared list link",
+                title = "Google Maps Pin/List",
+                subtitle = "Exact @lat,lng & place URLs",
                 iconRes = R.drawable.ic_location_scan,
                 bg = RhymeColors.SuccessGreenBg,
                 onClick = onSelectMapsList,
@@ -318,21 +416,44 @@ private fun ImportMainMenu(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(18.dp))
                 .background(RhymeColors.SurfaceElevated)
-                .clickable(onClick = onSelectManualPlace)
+                .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(18.dp))
+                .bouncyClickable(haptic = true, onClick = onSelectManualPlace)
                 .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Icon(Icons.Rounded.AddLocationAlt, contentDescription = null, tint = RhymeColors.RhymeBlue)
             Column(modifier = Modifier.weight(1f)) {
-                Text("Add a Place Manually", style = MaterialTheme.typography.titleSmall)
-                Text("Search or drop any custom spot on your map", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)
+                Text("Search Any Place on Earth", style = MaterialTheme.typography.titleSmall, color = RhymeColors.InkPrimary)
+                Text("Find any café, restaurant, village, or town worldwide", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)
+            }
+            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = RhymeColors.InkTertiary)
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(RhymeColors.SurfaceElevated)
+                .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(18.dp))
+                .bouncyClickable(haptic = true, onClick = onSelectShareCode)
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(painter = painterResource(R.drawable.ic_scan_qr), contentDescription = null, tint = RhymeColors.RhymeBlue, modifier = Modifier.size(22.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Join Trip or List via Share Code", style = MaterialTheme.typography.titleSmall, color = RhymeColors.InkPrimary)
+                Text("Paste a friend's RLXT- or RLXL- Relax code", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)
             }
             Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = RhymeColors.InkTertiary)
         }
 
         RhymePrimaryPillButton(
-            text = "✨ Plan a New Trip",
+            text = "Plan a New Trip",
+            leadingIcon = {
+                Icon(painter = painterResource(R.drawable.ic_sparkle_ai), contentDescription = null, tint = RhymeColors.DarkPillContent, modifier = Modifier.size(18.dp))
+            },
             onClick = onCreateTrip,
             modifier = Modifier.fillMaxWidth()
         )
@@ -352,14 +473,14 @@ private fun ImportOptionTile(
         modifier = modifier
             .clip(RoundedCornerShape(22.dp))
             .background(bg)
-            .clickable(onClick = onClick)
+            .bouncyClickable(haptic = true, onClick = onClick)
             .padding(16.dp)
     ) {
         Box(
             modifier = Modifier
                 .size(38.dp)
                 .clip(CircleShape)
-                .background(Color.White),
+                .background(RhymeColors.SurfaceWhite),
             contentAlignment = Alignment.Center
         ) {
             Icon(painter = painterResource(iconRes), contentDescription = null, tint = Color.Unspecified, modifier = Modifier.size(20.dp))
@@ -370,7 +491,6 @@ private fun ImportOptionTile(
     }
 }
 
-// Matches ImportNotes.mp4 frames 00:01–00:04 pixel-for-pixel!
 @Composable
 private fun ImportNotesStep(
     notesText: String,
@@ -394,9 +514,9 @@ private fun ImportNotesStep(
                 onClick = onBack,
                 modifier = Modifier.size(38.dp).clip(CircleShape).background(RhymeColors.SurfaceMuted)
             ) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = RhymeColors.InkPrimary)
             }
-            Text("Import from Notes", style = MaterialTheme.typography.titleLarge)
+            Text("Import from Notes", style = MaterialTheme.typography.titleLarge, color = RhymeColors.InkPrimary)
             Spacer(modifier = Modifier.size(38.dp))
         }
 
@@ -415,7 +535,7 @@ private fun ImportNotesStep(
             OutlinedTextField(
                 value = notesText,
                 onValueChange = onNotesChange,
-                placeholder = { Text("Paste your notes here...") },
+                placeholder = { Text("Paste or write your list of places & cities...\ne.g.\nLisbon Weekend\n- Time Out Market\n- Pastéis de Belém\n- Alfama") },
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = Color.Transparent,
                     unfocusedBorderColor = Color.Transparent
@@ -444,7 +564,7 @@ private fun ImportNotesStep(
                     modifier = Modifier
                         .clip(RoundedCornerShape(18.dp))
                         .background(RhymeColors.RhymeBlue)
-                        .clickable(onClick = onPasteClipboard)
+                        .bouncyClickable(haptic = true, onClick = onPasteClipboard)
                         .padding(horizontal = 14.dp, vertical = 7.dp)
                 ) {
                     Text("Paste", style = MaterialTheme.typography.labelLarge, color = Color.White)
@@ -452,7 +572,6 @@ private fun ImportNotesStep(
             }
         }
 
-        // Exact Pink TIPS Card from ImportNotes.mp4 frame 00:01
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -468,15 +587,15 @@ private fun ImportNotesStep(
                         .background(RhymeColors.TipsPinkAccent)
                         .padding(horizontal = 8.dp, vertical = 2.dp)
                 ) {
-                    Text("TIPS", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                    Text("SMART GEOCODING", style = MaterialTheme.typography.labelSmall, color = Color.White)
                 }
-                Text("Works best with lists like", style = MaterialTheme.typography.titleSmall, color = RhymeColors.TipsPinkAccent)
+                Text("Matches real venues worldwide", style = MaterialTheme.typography.titleSmall, color = RhymeColors.TipsPinkAccent)
             }
-            Text("• Eiffel Tower, Paris\n• Louvre Museum\n• Café de Flore", style = MaterialTheme.typography.bodySmall, color = RhymeColors.TipsPinkAccent)
+            Text("Include a city or country name anywhere in your note so Relax pins every restaurant, café, or landmark to the exact city.", style = MaterialTheme.typography.bodySmall, color = RhymeColors.TipsPinkAccent)
         }
 
         RhymePrimaryPillButton(
-            text = "Extract Notes",
+            text = "Extract & Geocode Notes",
             enabled = notesText.isNotBlank(),
             backgroundColor = RhymeColors.RhymeBlue,
             onClick = onExtract,
@@ -489,6 +608,7 @@ private fun ImportNotesStep(
 private fun ImportLinkStep(
     urlText: String,
     onUrlChange: (String) -> Unit,
+    onPasteClipboard: () -> Unit,
     onBack: () -> Unit,
     onExtract: () -> Unit
 ) {
@@ -504,17 +624,16 @@ private fun ImportLinkStep(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack, modifier = Modifier.size(38.dp).clip(CircleShape).background(RhymeColors.SurfaceMuted)) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = RhymeColors.InkPrimary)
             }
-            Text("Import via Link", style = MaterialTheme.typography.titleLarge)
+            Text("Import via Link", style = MaterialTheme.typography.titleLarge, color = RhymeColors.InkPrimary)
             Spacer(modifier = Modifier.size(38.dp))
         }
 
-        // Video Tutorial Slider from bundle (TikTok_Slider_1.mp4)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(175.dp)
+                .height(165.dp)
                 .clip(RoundedCornerShape(20.dp))
                 .background(RhymeColors.SurfaceMuted)
         ) {
@@ -522,7 +641,7 @@ private fun ImportLinkStep(
         }
 
         Text(
-            "Found a cool spot on Instagram, TikTok, or any travel blog? Paste the link below and Rhyme will extract every spot.",
+            "Paste any TikTok, YouTube, Instagram, Google Maps, or travel blog link (plus optional caption text). Relax fetches the real post metadata and geocodes the exact places mentioned.",
             style = MaterialTheme.typography.bodyMedium,
             color = RhymeColors.InkSecondary
         )
@@ -530,31 +649,21 @@ private fun ImportLinkStep(
         OutlinedTextField(
             value = urlText,
             onValueChange = onUrlChange,
-            placeholder = { Text("https://tiktok.com/@creator/paris-cafes...") },
+            placeholder = { Text("https://tiktok.com/... or https://youtube.com/...") },
             leadingIcon = { Icon(Icons.Rounded.Link, contentDescription = null, tint = RhymeColors.RhymeBlue) },
-            singleLine = true,
+            trailingIcon = {
+                TextButton(onClick = onPasteClipboard) {
+                    Text("Paste", color = RhymeColors.RhymeBlue, fontWeight = FontWeight.SemiBold)
+                }
+            },
             shape = RoundedCornerShape(16.dp),
+            maxLines = 3,
             modifier = Modifier.fillMaxWidth()
         )
 
-        // Quick preset demo links
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SuggestionChip(
-                onClick = { onUrlChange("https://instagram.com/reel/paris-cafes-guide") },
-                label = { Text("Paris IG Reel", style = MaterialTheme.typography.labelSmall) }
-            )
-            SuggestionChip(
-                onClick = { onUrlChange("https://tiktok.com/@tokyo_bites/tokyo-ramen") },
-                label = { Text("Tokyo TikTok", style = MaterialTheme.typography.labelSmall) }
-            )
-            SuggestionChip(
-                onClick = { onUrlChange("https://blog.travel/barcelona-tapas") },
-                label = { Text("Barcelona Blog", style = MaterialTheme.typography.labelSmall) }
-            )
-        }
-
         RhymePrimaryPillButton(
-            text = "Extract Places",
+            text = "Extract Places from Link",
+            enabled = urlText.isNotBlank(),
             backgroundColor = RhymeColors.RhymeBlue,
             onClick = onExtract,
             modifier = Modifier.fillMaxWidth()
@@ -581,14 +690,14 @@ private fun ImportMapsListStep(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack, modifier = Modifier.size(38.dp).clip(CircleShape).background(RhymeColors.SurfaceMuted)) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = RhymeColors.InkPrimary)
             }
-            Text("Import Google Maps List", style = MaterialTheme.typography.titleLarge)
+            Text("Import Google Maps Link", style = MaterialTheme.typography.titleLarge, color = RhymeColors.InkPrimary)
             Spacer(modifier = Modifier.size(38.dp))
         }
 
         Text(
-            "Paste a Google Maps shared list link to import every saved pin straight onto your Rhyme map.",
+            "Paste any Google Maps place or shared link. Relax resolves redirects, reads exact @lat,lng coordinates, and pins the real location onto your map.",
             style = MaterialTheme.typography.bodyMedium,
             color = RhymeColors.InkSecondary
         )
@@ -596,14 +705,15 @@ private fun ImportMapsListStep(
         OutlinedTextField(
             value = urlText,
             onValueChange = onUrlChange,
-            placeholder = { Text("https://maps.app.goo.gl/...") },
+            placeholder = { Text("https://maps.app.goo.gl/... or https://google.com/maps/place/...") },
             singleLine = true,
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier.fillMaxWidth()
         )
 
         RhymePrimaryPillButton(
-            text = "Import Maps List",
+            text = "Import Maps Location",
+            enabled = urlText.isNotBlank(),
             backgroundColor = RhymeColors.RhymeBlue,
             onClick = onExtract,
             modifier = Modifier.fillMaxWidth()
@@ -611,25 +721,14 @@ private fun ImportMapsListStep(
     }
 }
 
-// Matches ImportScreenshot.mp4 frames 00:00–00:04!
 @Composable
-private fun ImportScreenshotStep(
-    pickedUris: List<Uri>,
-    selectedPresets: List<Int>,
-    onTogglePreset: (Int) -> Unit,
-    onLaunchGallery: () -> Unit,
+private fun ImportShareCodeStep(
+    codeText: String,
+    onCodeChange: (String) -> Unit,
+    onPasteClipboard: () -> Unit,
     onBack: () -> Unit,
-    onExtract: () -> Unit
+    onJoin: () -> Unit
 ) {
-    val sampleThumbs = listOf(
-        "https://images.unsplash.com/photo-1552832230-c0197dd311b5?w=400&q=80",
-        "https://images.unsplash.com/photo-1583265627959-fb7042f5133b?w=400&q=80",
-        "https://images.unsplash.com/photo-1525874684015-58379d421a52?w=400&q=80",
-        "https://images.unsplash.com/photo-1531572753322-ad063cecc140?w=400&q=80",
-        "https://images.unsplash.com/photo-1529260830199-42c24126f198?w=400&q=80",
-        "https://images.unsplash.com/photo-1534445867742-43195f401b6c?w=400&q=80"
-    )
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -642,11 +741,69 @@ private fun ImportScreenshotStep(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack, modifier = Modifier.size(38.dp).clip(CircleShape).background(RhymeColors.SurfaceMuted)) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = RhymeColors.InkPrimary)
             }
-            Text("Import via Screenshot", style = MaterialTheme.typography.titleLarge)
+            Text("Join Shared Trip or List", style = MaterialTheme.typography.titleLarge, color = RhymeColors.InkPrimary)
+            Spacer(modifier = Modifier.size(38.dp))
+        }
+
+        Text(
+            "Paste a Relax share code (RLXT-... for full trips or RLXL-... for spot lists) shared by a friend.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = RhymeColors.InkSecondary
+        )
+
+        OutlinedTextField(
+            value = codeText,
+            onValueChange = onCodeChange,
+            placeholder = { Text("RLXT-... or RLXL-...") },
+            trailingIcon = {
+                TextButton(onClick = onPasteClipboard) {
+                    Text("Paste", color = RhymeColors.RhymeBlue, fontWeight = FontWeight.Bold)
+                }
+            },
+            maxLines = 4,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        RhymePrimaryPillButton(
+            text = "Import Shared Bundle",
+            enabled = codeText.isNotBlank(),
+            backgroundColor = RhymeColors.RhymeBlue,
+            onClick = onJoin,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+@Composable
+private fun ImportScreenshotStep(
+    pickedUris: List<Uri>,
+    captionHint: String,
+    onCaptionHintChange: (String) -> Unit,
+    onLaunchGallery: () -> Unit,
+    onClearPicked: () -> Unit,
+    onBack: () -> Unit,
+    onExtract: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack, modifier = Modifier.size(38.dp).clip(CircleShape).background(RhymeColors.SurfaceMuted)) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = RhymeColors.InkPrimary)
+            }
+            Text("Scan Screenshots (OCR)", style = MaterialTheme.typography.titleLarge, color = RhymeColors.InkPrimary)
             Text(
-                "${if (pickedUris.isNotEmpty()) pickedUris.size else selectedPresets.size}/9",
+                "${pickedUris.size}/9",
                 style = MaterialTheme.typography.labelLarge,
                 color = RhymeColors.InkSecondary
             )
@@ -657,7 +814,7 @@ private fun ImportScreenshotStep(
                 columns = GridCells.Fixed(3),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.height(195.dp)
+                modifier = Modifier.height(175.dp)
             ) {
                 items(pickedUris) { uri ->
                     AsyncImage(
@@ -670,33 +827,33 @@ private fun ImportScreenshotStep(
                     )
                 }
             }
+            TextButton(onClick = onClearPicked, modifier = Modifier.align(Alignment.End)) {
+                Text("Clear selected images", color = RhymeColors.DangerRed)
+            }
         } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.height(210.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(RhymeColors.SurfaceElevated)
+                    .border(1.5.dp, RhymeColors.BorderSubtle, RoundedCornerShape(22.dp))
+                    .bouncyClickable(haptic = true, onClick = onLaunchGallery)
+                    .padding(vertical = 28.dp, horizontal = 18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(sampleThumbs.indices.toList()) { idx ->
-                    val checked = idx in selectedPresets
-                    Box(
-                        modifier = Modifier
-                            .aspectRatio(1f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable { onTogglePreset(idx) }
-                    ) {
-                        SpotImageThumbnail(sampleThumbs[idx], SpotCategory.ATTRACTIONS, 14.dp, Modifier.fillMaxSize())
-                        Icon(
-                            imageVector = if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                            contentDescription = null,
-                            tint = if (checked) RhymeColors.RhymeBlue else Color.White,
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .padding(6.dp)
-                                .size(22.dp)
-                        )
-                    }
-                }
+                Icon(
+                    painter = painterResource(R.drawable.ic_import_image),
+                    contentDescription = null,
+                    tint = Color.Unspecified,
+                    modifier = Modifier.size(34.dp)
+                )
+                Text("Tap to choose up to 9 screenshots", style = MaterialTheme.typography.titleMedium, color = RhymeColors.InkPrimary)
+                Text(
+                    "On-device ML Kit OCR reads venue names & cities directly from TikTok, IG, Google Maps, or Notes screenshots.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = RhymeColors.InkSecondary
+                )
             }
         }
 
@@ -707,21 +864,21 @@ private fun ImportScreenshotStep(
         ) {
             Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.width(8.dp))
-            Text("Select from device camera roll")
+            Text(if (pickedUris.isEmpty()) "Select from Camera Roll" else "Change Selected Screenshots")
         }
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(RhymeColors.TipsPinkBg)
-                .padding(12.dp)
-        ) {
-            Text("TIPS · Works best with Maps Screenshots, Instagram Saves & Travel Lists", style = MaterialTheme.typography.labelMedium, color = RhymeColors.TipsPinkAccent)
-        }
+        OutlinedTextField(
+            value = captionHint,
+            onValueChange = onCaptionHintChange,
+            placeholder = { Text("Optional city context (e.g. Kyoto, Japan)") },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
 
         RhymePrimaryPillButton(
-            text = "Extract Pictures",
+            text = "Scan & Geocode Screenshots",
+            enabled = pickedUris.isNotEmpty() || captionHint.isNotBlank(),
             backgroundColor = RhymeColors.RhymeBlue,
             onClick = onExtract,
             modifier = Modifier.fillMaxWidth()
@@ -731,12 +888,33 @@ private fun ImportScreenshotStep(
 
 @Composable
 private fun ManualAddPlaceStep(
+    geoData: BundledGeoData,
+    lists: List<SpotList>,
     onBack: () -> Unit,
-    onSaveManualSpot: (Spot) -> Unit
+    onSaveManualSpot: (Spot, String?) -> Unit
 ) {
-    var name by remember { mutableStateOf("") }
-    var city by remember { mutableStateOf("Rome") }
+    var searchQuery by remember { mutableStateOf("") }
+    var liveResults by remember { mutableStateOf<List<Spot>>(emptyList()) }
+    var isSearching by remember { mutableStateOf(false) }
+
+    var customName by remember { mutableStateOf("") }
+    var customCity by remember { mutableStateOf("") }
     var category by remember { mutableStateOf(SpotCategory.CAFE) }
+    var targetListId by remember { mutableStateOf<String?>(lists.firstOrNull()?.id) }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(searchQuery) {
+        val q = searchQuery.trim()
+        if (q.length < 2) {
+            liveResults = emptyList()
+            isSearching = false
+            return@LaunchedEffect
+        }
+        isSearching = true
+        delay(300)
+        liveResults = WorldPlacesService.searchPlacesWorldwide(q, limit = 10)
+        isSearching = false
+    }
 
     Column(
         modifier = Modifier
@@ -745,73 +923,138 @@ private fun ManualAddPlaceStep(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back") }
-            Text("Add Place", style = MaterialTheme.typography.titleLarge)
-        }
-
-        OutlinedTextField(
-            value = name,
-            onValueChange = { name = it },
-            label = { Text("Place Name") },
-            placeholder = { Text("e.g. Pergamino Caffè") },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        OutlinedTextField(
-            value = city,
-            onValueChange = { city = it },
-            label = { Text("City") },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            listOf(SpotCategory.CAFE, SpotCategory.RESTAURANT, SpotCategory.ATTRACTIONS, SpotCategory.BAR, SpotCategory.SHOPPING, SpotCategory.HOTEL).forEach { cat ->
-                FilterChip(
-                    selected = category == cat,
-                    onClick = { category = cat },
-                    label = { Text(cat.label) }
-                )
+            IconButton(onClick = onBack, modifier = Modifier.size(36.dp).clip(CircleShape).background(RhymeColors.SurfaceMuted)) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = RhymeColors.InkPrimary)
+            }
+            Column {
+                Text("Search Any Place Worldwide", style = MaterialTheme.typography.titleLarge, color = RhymeColors.InkPrimary)
+                Text("Every city, town, village, café & landmark on Earth", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)
             }
         }
 
-        RhymePrimaryPillButton(
-            text = "Save Spot",
-            enabled = name.isNotBlank(),
-            backgroundColor = RhymeColors.RhymeBlue,
-            onClick = {
-                val dest = SeedCatalog.popularDestinations.firstOrNull { it.city.equals(city.trim(), true) }
-                    ?: SeedCatalog.popularDestinations.first()
-                val spot = Spot(
-                    id = "spot_${UUID.randomUUID().toString().take(8)}",
-                    name = name.trim(),
-                    description = "Saved in ${city.trim()}, ${dest.country}",
-                    address = "${name.trim()}, ${city.trim()}",
-                    city = city.trim().ifBlank { dest.city },
-                    country = dest.country,
-                    countryCode = dest.countryCode,
-                    flag = dest.flag,
-                    lat = dest.lat + 0.004,
-                    lng = dest.lng + 0.004,
-                    category = category,
-                    imageUrl = dest.coverUrl,
-                    sourceType = SourceType.MANUAL,
-                    createdAt = System.currentTimeMillis()
-                )
-                onSaveManualSpot(spot)
-            },
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = { Text("Search e.g. Café de Flore Paris, Hallstatt, Banff...") },
+            leadingIcon = { Icon(painter = painterResource(R.drawable.ic_search_glass), contentDescription = null, modifier = Modifier.size(18.dp)) },
+            singleLine = true,
+            shape = RoundedCornerShape(16.dp),
             modifier = Modifier.fillMaxWidth()
         )
+
+        if (lists.isNotEmpty()) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                item {
+                    FilterChip(
+                        selected = targetListId == null,
+                        onClick = { targetListId = null },
+                        label = { Text("Unsorted") }
+                    )
+                }
+                items(lists) { l ->
+                    FilterChip(
+                        selected = targetListId == l.id,
+                        onClick = { targetListId = l.id },
+                        label = { Text(l.name) }
+                    )
+                }
+            }
+        }
+
+        if (isSearching) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = RhymeColors.RhymeBlue)
+        }
+
+        if (liveResults.isNotEmpty()) {
+            LazyColumn(
+                modifier = Modifier.heightIn(max = 260.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(liveResults, key = { it.id }) { spot ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(RhymeColors.SurfaceElevated)
+                            .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(16.dp))
+                            .bouncyClickable(haptic = true) { onSaveManualSpot(spot, targetListId) }
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        SpotImageThumbnail(spot.imageUrl, spot.category, 10.dp, Modifier.size(48.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(spot.name, style = MaterialTheme.typography.titleSmall, color = RhymeColors.InkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                CountryIsoBadge(spot.countryCode)
+                            }
+                            Text("${spot.city}, ${spot.country} · ${spot.category.label}", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary, maxLines = 1)
+                        }
+                        Icon(Icons.Rounded.AddCircle, contentDescription = "Add", tint = RhymeColors.RhymeBlue)
+                    }
+                }
+            }
+        } else {
+            HorizontalDivider(color = RhymeColors.BorderSubtle)
+            Text("Or create a custom named pin in any city/town:", style = MaterialTheme.typography.labelMedium, color = RhymeColors.InkSecondary)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = customName,
+                    onValueChange = { customName = it },
+                    label = { Text("Place Name") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = customCity,
+                    onValueChange = { customCity = it },
+                    label = { Text("City or Town") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(SpotCategory.entries) { cat ->
+                    FilterChip(
+                        selected = category == cat,
+                        onClick = { category = cat },
+                        label = { Text(cat.label) }
+                    )
+                }
+            }
+            RhymePrimaryPillButton(
+                text = "Geocode & Save Custom Place",
+                enabled = customName.isNotBlank() && customCity.isNotBlank(),
+                backgroundColor = RhymeColors.RhymeBlue,
+                onClick = {
+                    scope.launch {
+                        val cityOpt = WorldPlacesService.searchCitiesAndTownsWorldwide(customCity.trim(), geoData, limit = 1).firstOrNull()
+                        val spot = Spot(
+                            id = "spot_${UUID.randomUUID().toString().take(8)}",
+                            name = customName.trim(),
+                            description = "Saved in ${cityOpt?.city ?: customCity.trim()}, ${cityOpt?.country ?: "World"}",
+                            address = "${customName.trim()}, ${cityOpt?.city ?: customCity.trim()}",
+                            city = cityOpt?.city ?: customCity.trim(),
+                            country = cityOpt?.country ?: "International",
+                            countryCode = cityOpt?.countryCode ?: "",
+                            lat = cityOpt?.lat ?: 0.0,
+                            lng = cityOpt?.lng ?: 0.0,
+                            category = category,
+                            imageUrl = cityOpt?.coverUrl.orEmpty(),
+                            sourceType = SourceType.MANUAL,
+                            createdAt = System.currentTimeMillis()
+                        )
+                        onSaveManualSpot(spot, targetListId)
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
     }
 }
 
-// Matches ImportNotes.mp4 00:05–00:07 & ImportMapsList.mp4 00:17–00:19 (Spots | Itinerary toggle!)
 @Composable
 private fun ImportedReviewStep(
     title: String,
@@ -823,11 +1066,13 @@ private fun ImportedReviewStep(
     onBack: () -> Unit,
     onClose: () -> Unit,
     onSaveToList: (String?, String?) -> Unit,
-    onSaveThreeDayTrip: (Int) -> Unit
+    onSaveTripFromExtracted: (Int) -> Unit
 ) {
-    var viewTab by remember { mutableStateOf("Spots") } // Spots | Itinerary
+    var viewTab by remember { mutableStateOf("Spots") }
+    var showTargetListSheet by remember { mutableStateOf(false) }
+
     val previewDays = remember(spots) {
-        SmartLocationParser.buildOptimizedDays(spots, dayCount = (spots.size / 3).coerceIn(2, 4))
+        SmartLocationParser.buildOptimizedDays(spots, dayCount = (spots.size / 3).coerceIn(1, 5))
     }
     val spotMap = remember(spots) { spots.associateBy { it.id } }
 
@@ -843,15 +1088,38 @@ private fun ImportedReviewStep(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack, modifier = Modifier.size(36.dp).clip(CircleShape).background(RhymeColors.SurfaceMuted)) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = RhymeColors.InkPrimary)
             }
-            Text("Imported from ${sourceType.displayName}", style = MaterialTheme.typography.titleMedium)
+            Text("Matched from ${sourceType.displayName}", style = MaterialTheme.typography.titleMedium, color = RhymeColors.InkPrimary)
             IconButton(onClick = onClose, modifier = Modifier.size(36.dp).clip(CircleShape).background(RhymeColors.SurfaceMuted)) {
-                Icon(Icons.Rounded.Close, contentDescription = "Close")
+                Icon(Icons.Rounded.Close, contentDescription = "Close", tint = RhymeColors.InkPrimary)
             }
         }
 
-        // Source Header Card
+        if (spots.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(RhymeColors.SurfaceElevated)
+                    .padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(painter = painterResource(R.drawable.ic_location_scan), contentDescription = null, tint = RhymeColors.RhymeBlue, modifier = Modifier.size(28.dp))
+                Text("No specific venues detected", style = MaterialTheme.typography.titleMedium, color = RhymeColors.InkPrimary)
+                Text(
+                    "Try adding the city or place names in the caption or notes box so Relax can geocode them accurately.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = RhymeColors.InkSecondary
+                )
+                OutlinedButton(onClick = onBack, shape = RoundedCornerShape(16.dp)) {
+                    Text("Edit Input")
+                }
+            }
+            return
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -863,12 +1131,11 @@ private fun ImportedReviewStep(
                 modifier = Modifier.size(56.dp)
             )
             Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 2)
-                Text("Saved from ${sourceType.displayName}", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)
+                Text(title, style = MaterialTheme.typography.titleMedium, color = RhymeColors.InkPrimary, maxLines = 2)
+                Text("${spots.firstOrNull()?.city ?: ""} · Verified coordinates", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)
             }
         }
 
-        // Segmented Toggle: 📍 Spots | ⇄ Itinerary (matching ImportNotes.mp4 frame 00:05!)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -876,17 +1143,23 @@ private fun ImportedReviewStep(
                 .background(RhymeColors.SurfaceMuted)
                 .padding(4.dp)
         ) {
-            listOf("Spots" to "📍 Spots", "Itinerary" to "⇄ Itinerary").forEach { (key, label) ->
+            listOf(
+                Triple("Spots", "Spots (${spots.size})", R.drawable.ic_map_pin),
+                Triple("Itinerary", "Smart Itinerary", R.drawable.ic_optimize_trip)
+            ).forEach { (key, label, iconRes) ->
                 val active = viewTab == key
-                Box(
+                Row(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(16.dp))
-                        .background(if (active) Color.White else Color.Transparent)
-                        .clickable { viewTab = key }
+                        .background(if (active) RhymeColors.SurfaceWhite else Color.Transparent)
+                        .bouncyClickable(haptic = true) { viewTab = key }
                         .padding(vertical = 8.dp),
-                    contentAlignment = Alignment.Center
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Icon(painter = painterResource(iconRes), contentDescription = null, tint = if (active) RhymeColors.RhymeBlue else RhymeColors.InkSecondary, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = label,
                         style = MaterialTheme.typography.labelLarge,
@@ -897,28 +1170,16 @@ private fun ImportedReviewStep(
         }
 
         if (viewTab == "Spots") {
-            // Blue info banner ("We found N spots. Review matches before saving.")
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(RhymeColors.RhymeBlueSoft)
-                    .padding(12.dp)
-            ) {
-                Text("We found ${spots.size} spots.", style = MaterialTheme.typography.titleSmall, color = RhymeColors.RhymeBlueDark)
-                Text("Review matches before saving.", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)
-            }
-
             LazyColumn(
                 modifier = Modifier.heightIn(max = 260.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(spots) { sp ->
+                items(spots, key = { it.id }) { sp ->
                     val checked = sp.id in selectedIds
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onToggleSpot(sp.id) }
+                            .bouncyClickable(haptic = true) { onToggleSpot(sp.id) }
                             .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -926,10 +1187,10 @@ private fun ImportedReviewStep(
                         SpotImageThumbnail(sp.imageUrl, sp.category, 12.dp, Modifier.size(50.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(sp.name, style = MaterialTheme.typography.titleSmall)
+                                Text(sp.name, style = MaterialTheme.typography.titleSmall, color = RhymeColors.InkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 CategoryBadgePill(sp.category)
                             }
-                            Text(sp.description, style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary, maxLines = 1)
+                            Text("${sp.city}, ${sp.country} · ${sp.description}", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary, maxLines = 1)
                         }
                         Icon(
                             imageVector = if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
@@ -940,14 +1201,24 @@ private fun ImportedReviewStep(
                 }
             }
 
-            RhymePrimaryPillButton(
-                text = "Save List (${selectedIds.size})",
-                enabled = selectedIds.isNotEmpty(),
-                onClick = { onSaveToList(null, title) },
-                modifier = Modifier.fillMaxWidth()
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (lists.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = { showTargetListSheet = true },
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier.height(50.dp)
+                    ) {
+                        Text("Pick List")
+                    }
+                }
+                RhymePrimaryPillButton(
+                    text = "Save as New List (${selectedIds.size})",
+                    enabled = selectedIds.isNotEmpty(),
+                    onClick = { onSaveToList(null, title) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
         } else {
-            // Pink Itinerary Banner ("A N-day trip · We grouped nearby spots into days.")
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -955,12 +1226,12 @@ private fun ImportedReviewStep(
                     .background(RhymeColors.TipsPinkBg)
                     .padding(12.dp)
             ) {
-                Text("A ${previewDays.size}-day trip in ${spots.firstOrNull()?.city ?: "your destination"}.", style = MaterialTheme.typography.titleSmall, color = RhymeColors.TipsPinkAccent)
-                Text("We grouped nearby spots into walkable days.", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)
+                Text("A ${previewDays.size}-day route in ${spots.firstOrNull()?.city ?: "your destination"}", style = MaterialTheme.typography.titleSmall, color = RhymeColors.TipsPinkAccent)
+                Text("Clustered geographically with 2-opt route optimization.", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)
             }
 
             LazyColumn(
-                modifier = Modifier.heightIn(max = 260.dp),
+                modifier = Modifier.heightIn(max = 250.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 previewDays.forEachIndexed { idx, day ->
@@ -972,7 +1243,7 @@ private fun ImportedReviewStep(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Day ${day.dayNumber}", style = MaterialTheme.typography.titleMedium)
+                                Text("Day ${day.dayNumber}", style = MaterialTheme.typography.titleMedium, color = RhymeColors.InkPrimary)
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(10.dp))
@@ -994,7 +1265,7 @@ private fun ImportedReviewStep(
                         ) {
                             SpotImageThumbnail(sp.imageUrl, sp.category, 10.dp, Modifier.size(44.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(sp.name, style = MaterialTheme.typography.titleSmall)
+                                Text(sp.name, style = MaterialTheme.typography.titleSmall, color = RhymeColors.InkPrimary)
                                 CategoryBadgePill(sp.category)
                             }
                             Text(stop.startTime, style = MaterialTheme.typography.labelSmall, color = RhymeColors.InkSecondary)
@@ -1004,10 +1275,22 @@ private fun ImportedReviewStep(
             }
 
             RhymePrimaryPillButton(
-                text = "Save ${previewDays.size}-day Trip",
-                onClick = { onSaveThreeDayTrip(previewDays.size) },
+                text = "Create ${previewDays.size}-Day Trip",
+                onClick = { onSaveTripFromExtracted(previewDays.size) },
                 modifier = Modifier.fillMaxWidth()
             )
         }
+    }
+
+    if (showTargetListSheet) {
+        RelaxSelectionSheet(
+            title = "Save Spots to List",
+            options = lists.map { l ->
+                SheetOptionItem(l.id, l.name, l.subtitle, R.drawable.ic_bookmark_filled)
+            },
+            selectedValue = null,
+            onSelect = { chosenId -> onSaveToList(chosenId, null) },
+            onDismiss = { showTargetListSheet = false }
+        )
     }
 }

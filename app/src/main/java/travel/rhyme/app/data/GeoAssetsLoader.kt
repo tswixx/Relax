@@ -3,11 +3,9 @@ package travel.rhyme.app.data
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -20,7 +18,9 @@ data class AirportAsset(
     val icao: String = "",
     val name: String = "",
     val city: String = "",
-    val country: String = ""
+    val country: String = "",
+    val lat: Double = 0.0,
+    val lng: Double = 0.0
 )
 
 @Serializable
@@ -31,21 +31,39 @@ data class AirlineAsset(
 )
 
 @Serializable
+data class WorldCityAsset(
+    val city: String = "",
+    val countryCode: String = "",
+    val lat: Double = 0.0,
+    val lng: Double = 0.0,
+    val iata: String = ""
+)
+
+@Serializable
 data class CountryPhotoAsset(
     val url: String = "",
     val lat: Double = 0.0,
     val lng: Double = 0.0
 )
 
+data class DestinationOption(
+    val city: String,
+    val subtitle: String = "",
+    val country: String,
+    val countryCode: String,
+    val lat: Double,
+    val lng: Double,
+    val coverUrl: String = ""
+)
+
 data class CountryPolygonRing(
-    val pointsLonLat: FloatArray // [lon0, lat0, lon1, lat1, ...]
+    val pointsLonLat: FloatArray
 )
 
 data class CountryGeoPolygon(
     val iso2: String,
     val iso3: String,
     val name: String,
-    val flag: String,
     val centerLat: Double,
     val centerLng: Double,
     val rings: List<CountryPolygonRing>
@@ -54,6 +72,7 @@ data class CountryGeoPolygon(
 data class BundledGeoData(
     val airports: List<AirportAsset> = emptyList(),
     val airlines: List<AirlineAsset> = emptyList(),
+    val worldCities: List<WorldCityAsset> = emptyList(),
     val countryPolygons: List<CountryGeoPolygon> = emptyList(),
     val countryPhotos: Map<String, CountryPhotoAsset> = emptyMap()
 )
@@ -64,12 +83,11 @@ object GeoAssetsLoader {
     @Volatile
     private var cached: BundledGeoData? = null
 
-    fun iso2ToFlag(iso2: String): String {
-        if (iso2.length != 2) return "🌍"
-        val upper = iso2.uppercase(Locale.US)
-        val first = Character.codePointAt(upper, 0) - 0x41 + 0x1F1E6
-        val second = Character.codePointAt(upper, 1) - 0x41 + 0x1F1E6
-        return String(Character.toChars(first)) + String(Character.toChars(second))
+    fun countryNameForIso2(iso2: String): String {
+        if (iso2.length != 2) return "International"
+        return runCatching {
+            Locale("", iso2.uppercase(Locale.US)).getDisplayCountry(Locale.ENGLISH).ifBlank { iso2.uppercase(Locale.US) }
+        }.getOrDefault(iso2.uppercase(Locale.US))
     }
 
     suspend fun load(context: Context): BundledGeoData = withContext(Dispatchers.IO) {
@@ -99,6 +117,12 @@ object GeoAssetsLoader {
             }.filter { it.iata.isNotBlank() }
         }.getOrDefault(emptyList())
 
+        val worldCities = runCatching {
+            context.assets.open("world_cities.json").bufferedReader().use {
+                json.decodeFromString<List<WorldCityAsset>>(it.readText())
+            }.filter { it.city.isNotBlank() }
+        }.getOrDefault(emptyList())
+
         val photos = runCatching {
             context.assets.open("country_photos.json").bufferedReader().use {
                 json.decodeFromString<Map<String, CountryPhotoAsset>>(it.readText())
@@ -125,10 +149,10 @@ object GeoAssetsLoader {
 
                 fun parseRing(ringArray: JsonArray) {
                     if (ringArray.size < 3) return
-                    // Subsample dense coastlines lightly for 60fps Canvas globe rendering
+                    // Higher fidelity coastline subsampling for crisp zoomed 3D globe
                     val step = when {
-                        ringArray.size > 400 -> 4
-                        ringArray.size > 160 -> 2
+                        ringArray.size > 900 -> 3
+                        ringArray.size > 350 -> 2
                         else -> 1
                     }
                     val pts = ArrayList<Float>((ringArray.size / step + 2) * 2)
@@ -171,7 +195,6 @@ object GeoAssetsLoader {
                             iso2 = iso2,
                             iso3 = iso3,
                             name = name,
-                            flag = iso2ToFlag(iso2),
                             centerLat = photoCenter?.lat ?: (sumLat / count),
                             centerLng = photoCenter?.lng ?: (sumLon / count),
                             rings = rings
@@ -185,6 +208,7 @@ object GeoAssetsLoader {
         BundledGeoData(
             airports = airports,
             airlines = airlines,
+            worldCities = worldCities,
             countryPolygons = polygons,
             countryPhotos = photos
         ).also { cached = it }

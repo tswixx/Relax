@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Rhyme</string>
+    <string name="app_name">Relax</string>
     <string name="tagline">All your spots, all in one place.</string>
+    <string name="widget_description">Counts down days until your next trip and days until going home.</string>
 </resources>

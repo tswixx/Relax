@@ -8,6 +8,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -27,16 +29,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import travel.rhyme.app.R
+import travel.rhyme.app.model.RelaxThemePreset
+import travel.rhyme.app.ui.components.RelaxWordmark
 import travel.rhyme.app.ui.components.RhymePrimaryPillButton
+import travel.rhyme.app.ui.components.bouncyClickable
 import travel.rhyme.app.ui.theme.RhymeColors
 
 @Composable
 fun SimpleLoginScreen(
     initialName: String,
     initialHandle: String,
-    existingSpotsCount: Int,
-    existingTripsCount: Int,
-    onLogin: (displayName: String, handle: String) -> Unit,
+    initialHomeCity: String,
+    activeTheme: RelaxThemePreset,
+    onSelectTheme: (RelaxThemePreset) -> Unit,
+    onLogin: (displayName: String, handle: String, homeCity: String) -> Unit,
     onImportBackupUri: (Uri) -> Unit,
     onImportBackupRawJson: (String) -> Unit,
     onViewOnboarding: () -> Unit
@@ -44,15 +50,14 @@ fun SimpleLoginScreen(
     val context = LocalContext.current
     var displayName by remember(initialName) { mutableStateOf(initialName) }
     var handle by remember(initialHandle) { mutableStateOf(initialHandle) }
+    var homeCity by remember(initialHomeCity) { mutableStateOf(initialHomeCity) }
     var showPasteJsonDialog by remember { mutableStateOf(false) }
     var pastedJson by remember { mutableStateOf("") }
 
     val openJsonLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
-        if (uri != null) {
-            onImportBackupUri(uri)
-        }
+        if (uri != null) onImportBackupUri(uri)
     }
 
     val infinite = rememberInfiniteTransition(label = "loginFloat")
@@ -68,14 +73,13 @@ fun SimpleLoginScreen(
             .fillMaxSize()
             .background(RhymeColors.LaunchBackground)
     ) {
-        // Subtle map texture from OnboardingKit
         Image(
             painter = painterResource(R.drawable.loader_map),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier
                 .fillMaxSize()
-                .alpha(0.26f)
+                .alpha(if (RhymeColors.isDark) 0.08f else 0.25f)
         )
 
         Column(
@@ -84,11 +88,10 @@ fun SimpleLoginScreen(
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 18.dp),
+                .padding(horizontal = 24.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Top bar: Onboarding tour button
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End
@@ -102,14 +105,11 @@ fun SimpleLoginScreen(
                 }
             }
 
-            // Brand Hero Header
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(126.dp),
+                        .height(116.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Image(
@@ -119,7 +119,7 @@ fun SimpleLoginScreen(
                             .align(Alignment.CenterStart)
                             .padding(start = 26.dp)
                             .offset(y = floatY.dp)
-                            .size(56.dp)
+                            .size(54.dp)
                     )
                     Image(
                         painter = painterResource(R.drawable.flow3d_map),
@@ -128,79 +128,53 @@ fun SimpleLoginScreen(
                             .align(Alignment.CenterEnd)
                             .padding(end = 26.dp)
                             .offset(y = (-floatY).dp)
-                            .size(56.dp)
+                            .size(54.dp)
                     )
                     Image(
-                        painter = painterResource(R.drawable.rhyme_icon),
-                        contentDescription = "Rhyme",
+                        painter = painterResource(R.drawable.relax_icon),
+                        contentDescription = "Relax",
                         modifier = Modifier
-                            .size(88.dp)
+                            .size(84.dp)
                             .shadow(16.dp, RoundedCornerShape(24.dp))
                             .clip(RoundedCornerShape(24.dp))
                     )
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Icon(
-                    painter = painterResource(R.drawable.ic_rhyme_wordmark),
-                    contentDescription = "rhyme",
-                    tint = RhymeColors.InkPrimary,
-                    modifier = Modifier.height(28.dp)
-                )
-
                 Spacer(modifier = Modifier.height(8.dp))
-
+                RelaxWordmark(fontSize = 30.sp)
+                Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Local-first travel profile · No cloud sign-in required",
+                    text = "Make it yours · Local-first profile & JSON backup",
                     style = MaterialTheme.typography.bodyMedium,
                     color = RhymeColors.InkSecondary,
                     textAlign = TextAlign.Center
                 )
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
-            // Main Simple Login + JSON Backup Card
+            // Main Personal Setup Card
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .shadow(16.dp, RoundedCornerShape(28.dp), ambientColor = Color(0x16000000))
                     .clip(RoundedCornerShape(28.dp))
-                    .background(Color.White)
+                    .background(RhymeColors.SurfaceWhite)
                     .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(28.dp))
                     .padding(22.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Sign In",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = RhymeColors.InkPrimary
-                    )
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(RhymeColors.RhymeBlueSoft)
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = "$existingSpotsCount spots · $existingTripsCount trips",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = RhymeColors.RhymeBlueDark
-                        )
-                    }
-                }
+                Text(
+                    text = "Set Up Your Traveller Profile",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = RhymeColors.InkPrimary
+                )
 
                 OutlinedTextField(
                     value = displayName,
                     onValueChange = { displayName = it },
-                    label = { Text("Display Name") },
-                    placeholder = { Text("e.g. Alex Rivera") },
+                    label = { Text("Your Name") },
+                    placeholder = { Text("Enter your name") },
                     leadingIcon = {
                         Icon(Icons.Rounded.Person, contentDescription = null, tint = RhymeColors.RhymeBlue)
                     },
@@ -212,8 +186,8 @@ fun SimpleLoginScreen(
                 OutlinedTextField(
                     value = handle,
                     onValueChange = { handle = it },
-                    label = { Text("Handle") },
-                    placeholder = { Text("e.g. @alexroams") },
+                    label = { Text("Handle (optional)") },
+                    placeholder = { Text("@yourhandle") },
                     leadingIcon = {
                         Icon(Icons.Rounded.AlternateEmail, contentDescription = null, tint = RhymeColors.InkSecondary)
                     },
@@ -222,110 +196,134 @@ fun SimpleLoginScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                OutlinedTextField(
+                    value = homeCity,
+                    onValueChange = { homeCity = it },
+                    label = { Text("Home City (optional)") },
+                    placeholder = { Text("e.g. London, Toronto, Sydney...") },
+                    leadingIcon = {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_city),
+                            contentDescription = null,
+                            tint = RhymeColors.RhymeBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                // Theme Swatch Strip right on setup so user personalizes immediately
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Choose Your Theme",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = RhymeColors.InkSecondary
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(RelaxThemePreset.entries) { preset ->
+                            val selected = preset == activeTheme
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(if (selected) RhymeColors.RhymeBlueSoft else RhymeColors.SurfaceMuted)
+                                    .border(
+                                        width = if (selected) 1.5.dp else 1.dp,
+                                        color = if (selected) RhymeColors.RhymeBlue else RhymeColors.BorderSubtle,
+                                        shape = RoundedCornerShape(16.dp)
+                                    )
+                                    .bouncyClickable(haptic = true) { onSelectTheme(preset) }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(12.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(preset.previewPrimaryHex))
+                                )
+                                Text(
+                                    text = preset.displayName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = RhymeColors.InkPrimary
+                                )
+                            }
+                        }
+                    }
+                }
+
                 RhymePrimaryPillButton(
-                    text = "Continue to Rhyme",
+                    text = "Continue to Relax",
                     enabled = displayName.isNotBlank(),
                     backgroundColor = RhymeColors.RhymeBlue,
                     onClick = {
                         val normalizedHandle = handle.trim().let {
-                            if (it.isBlank()) "@${displayName.trim().lowercase().replace(" ", "")}"
+                            if (it.isBlank()) "@${displayName.trim().lowercase().replace(Regex("[^a-z0-9]"), "")}"
                             else if (it.startsWith("@")) it else "@$it"
                         }
-                        onLogin(displayName.trim(), normalizedHandle)
+                        onLogin(displayName.trim(), normalizedHandle, homeCity.trim())
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                // Divider: OR JSON BACKUP
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 2.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     HorizontalDivider(modifier = Modifier.weight(1f), color = RhymeColors.BorderSubtle)
-                    Text(
-                        text = "OR JSON BACKUP",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = RhymeColors.InkTertiary
-                    )
+                    Text("OR RESTORE JSON BACKUP", style = MaterialTheme.typography.labelSmall, color = RhymeColors.InkTertiary)
                     HorizontalDivider(modifier = Modifier.weight(1f), color = RhymeColors.BorderSubtle)
                 }
 
-                // Restore from JSON File Button
                 OutlinedButton(
                     onClick = {
                         openJsonLauncher.launch(arrayOf("application/json", "text/*", "*/*"))
                     },
                     shape = RoundedCornerShape(18.dp),
-                    contentPadding = PaddingValues(vertical = 13.dp, horizontal = 16.dp),
+                    contentPadding = PaddingValues(vertical = 12.dp, horizontal = 16.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(
-                        Icons.Rounded.UploadFile,
+                        painter = painterResource(R.drawable.ic_backup_cloud),
                         contentDescription = null,
                         tint = RhymeColors.RhymeBlue,
-                        modifier = Modifier.size(19.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Restore from JSON Backup File",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = RhymeColors.InkPrimary
-                    )
+                    Text("Restore from JSON Backup File", style = MaterialTheme.typography.labelLarge, color = RhymeColors.InkPrimary)
                 }
 
-                // Paste JSON Backup Button
                 TextButton(
                     onClick = { showPasteJsonDialog = true },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(
-                        Icons.Rounded.ContentPaste,
+                        painter = painterResource(R.drawable.ic_copy),
                         contentDescription = null,
                         tint = RhymeColors.InkSecondary,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(15.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Paste JSON Backup from Clipboard",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = RhymeColors.InkSecondary
-                    )
+                    Text("Paste JSON Backup from Clipboard", style = MaterialTheme.typography.labelMedium, color = RhymeColors.InkSecondary)
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Icon(
-                    Icons.Rounded.OfflinePin,
-                    contentDescription = null,
-                    tint = RhymeColors.SuccessGreen,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = "All data stays on device · Export JSON anytime in Profile",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = RhymeColors.InkSecondary
-                )
-            }
+            Spacer(modifier = Modifier.height(12.dp))
         }
     }
 
     if (showPasteJsonDialog) {
         AlertDialog(
             onDismissRequest = { showPasteJsonDialog = false },
-            containerColor = Color.White,
-            title = { Text("Restore from JSON") },
+            containerColor = RhymeColors.SurfaceWhite,
+            title = { Text("Restore Relax JSON Backup", color = RhymeColors.InkPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Paste a previously exported Rhyme JSON backup below to restore your profile, spots, lists, trips & passport.",
+                        text = "Paste an exported Relax JSON backup below to restore your profile, spots, lists, trips & passport.",
                         style = MaterialTheme.typography.bodySmall,
                         color = RhymeColors.InkSecondary
                     )
@@ -336,7 +334,7 @@ fun SimpleLoginScreen(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(170.dp)
+                            .height(160.dp)
                     )
                     TextButton(
                         onClick = {

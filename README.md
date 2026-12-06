@@ -1,32 +1,35 @@
-# Rhyme (Roamy) — Android Edition (Kotlin & Jetpack Compose)
+# Relax — Android Travel Planner (Kotlin & Jetpack Compose)
 
-A native Android rewrite of **Rhyme** built in **Kotlin** and **Jetpack Compose**, faithfully matching the original app's UI, typography, color system, vector icons, 3D onboarding illustrations, interactive street maps, GeoJSON 3D globe, and AI trip planning workflows.
+**Relax** is a sleek, tactile, personal travel companion for Android built in **Kotlin** and **Jetpack Compose**—combining iOS-inspired map-and-sheet architecture, original custom typography (`RethinkSans`, `InstrumentSans`, `Caveat`, `Signature`), 91 custom vector icons, bouncy spring physics, worldwide place search, live social travel videos, and smart route planning.
 
-## Highlights & Modules
+## Key Features
 
-- **Simple Local Login & Portable JSON Backup (`SimpleLoginScreen.kt`, `PassportProfileScreen.kt`)**: Zero cloud sign-in, OAuth, or external accounts needed — enter a local name & `@handle` or restore directly on the login screen from a portable `.json` backup file (exportable/importable via file picker, share sheet, or clipboard).
-- **Onboarding & Passport Keepsake (`OnboardingScreen.kt`)**: Warm `#FCF8F5` launch backdrop with subtle map texture, floating 3D icons (`flow3d_*`), guide video preview, vibe quiz, and signed Travel Pass stamp card (`Caveat` & `Signature` fonts).
-- **Trips Hub & 6-Step Create Trip Wizard (`TripsScreen.kt`, `CreateTripWizard.kt`)**:
-  - Destination search, Flexible Day Wheel vs. Specific Dates Calendar, Vibe/Interests grid, Hotel & Lodging picker, Multi-spot selector, Trip Notes, and **Live AI Trip Planning Progress** screen.
-- **Interactive Trip Itinerary & Route Map (`TripDetailScreen.kt`, `RhymeMapView.kt`)**:
-  - OpenStreetMap (`OSMDroid`) route map with color-coded Day polylines, numbered stop pins, and `Day N • X.X km` badges.
-  - `Overview`, `Unplanned`, and `Day 1..N` timeline tabs with walking/transit/driving connectors, multi-select **Reorder / Move / Delete / Undo** mode, **Invite Friends** boarding-pass share ticket, and **Ask Rhyme AI Trip Assistant**.
-- **Spots Map, Lists, Folders & AI Auto-Sort (`SpotsScreen.kt`, `SpotDetailSheet.kt`)**:
-  - Floating map callout cards, collapsible folders, city & category filter pills, personal handwritten notes, native map directions, and **AI Auto-Sort** for unsorted spots.
-- **Universal Add & Import Engine (`AddImportSheet.kt`, `SmartLocationParser.kt`)**:
-  - Import via **Link** (TikTok, Instagram, Web), **Notes** (bulleted text to spots or multi-day itinerary), **Screenshots** (Android Photo Picker), **Google Maps List**, or **Manual Entry** — plus Android system **Share Sheet (`ACTION_SEND`)** integration.
-- **Explore Travel Reels (`ExploreScreen.kt`)**:
-  - Full-screen vertical Reels pager with Country & Category filters, Popular Searches, Like/Bookmark actions, and `"Show N Spots"` extraction sheet with confetti celebration.
-- **3D Travel Globe, Passport Stamps & Flight Tracker (`PassportProfileScreen.kt`, `InteractiveGlobeCanvas.kt`)**:
-  - Interactive 3D Orthographic Globe rendered from `world_countries.geojson`, UV Blacklight stamp mode, live Flight Tracker powered by `airports.json` (3,274 airports) & `airlines.json` (130 airlines), AI Memory manager, and interactive 3D-tilt Rhyme Pro Pass card.
+- **Personal Workspace & Real Join Date (`SimpleLoginScreen.kt`, `PassportProfileScreen.kt`)**:
+  - Clean, user-owned workspace with zero forced templates, fake profiles, or cloud sign-in gates.
+  - Records your real join date (`Joined since <actual date>`) on first sign-in and supports one-tap `.json` export/import (`relax_backup_*.json`) via file picker, clipboard, or system share sheet.
+- **Functional Cross-Device Share Codes (`ShareCodeCodec.kt`)**:
+  - Generate self-contained compressed **Trip (`RLXT-...`)** and **List (`RLXL-...`)** share codes and `relax://join?code=...` deep links that transfer full multi-day itineraries, lists, notes, and exact GPS pins between devices without a backend server.
+- **Every City, Town, Village & Venue on Earth (`WorldPlacesService.kt`, `world_cities.json`)**:
+  - Combines 3,040 bundled world cities & 3,274 GPS-enriched airports offline with live **OpenStreetMap Photon** and **Wikipedia GeoSearch** so any village, island, café, restaurant, hotel, or landmark worldwide can be searched, discovered, or pinned via map long-press.
+- **Context-Accurate Link, Note & Screenshot Importing (`AddImportSheet.kt`, `SmartLocationParser.kt`, `SocialMediaService.kt`)**:
+  - Reads real **TikTok / YouTube oEmbed**, OpenGraph metadata, **Google Maps `@lat,lng` URLs**, structured notes, and **on-device ML Kit OCR** on screenshots to geocode the exact venues & city in your content.
+- **Smarter Relax AI Trip Assistant (`RelaxAiEngine.kt`, `TripDetailScreen.kt`)**:
+  - Live 5-day destination weather & local essentials (currency, plugs, tipping) via **Open-Meteo**, real venue discovery in any city, smart packing checklist items, morning start-time shifting, and **2-opt TSP** route uncrossing.
+- **Live Social Media Travel Videos (`ExploreScreen.kt`)**:
+  - Streams real creator `.mp4` / HLS travel videos from public social feeds via **Media3 ExoPlayer** with tap-to-pause, mute toggle, hold-for-2x speed, destination/topic sheets, custom video URL import, and live caption-to-map place matching.
+- **Custom Trip & Going-Home Countdown Widgets (`RelaxCountdownWidgetReceiver.kt`, `TripCountdownWidgets.kt`)**:
+  - Counts down **days until your trip** AND **days until going home** both in-app (Dual Horizon, Boarding Pass, and Minimal Ring Dial styles) and via an installable **Android Home Screen Widget**.
+- **Retina HD World Map & Pinch-to-Zoom 3D Globe (`RhymeMapView.kt`, `InteractiveGlobeCanvas.kt`)**:
+  - `@2x` 512px Retina map tiles with 4 switchable layers (**Voyager HD**, **Minimal Light**, **Night Dark**, **Topographic**), long-press anywhere to pin & reverse-geocode, and a pinch-to-zoom 3D Orthographic Travel Globe with UV blacklight passport stamps.
+- **7 App Themes, Bouncy Physics & 3D Scrolling Wheels (`Theme.kt`, `MotionAndPickers.kt`)**:
+  - Switch live between 7 light & OLED dark themes (**Relax Sky**, **Midnight Dark**, **Amalfi Terracotta**, **Kyoto Matcha**, **Santorini Cobalt**, **Tokyo Sunset**, **Nordic Minimal**), spring-animated `bouncyClickable` controls, 3D cylindrical scrolling date/time/duration wheels (`RelaxWheelPicker`), and sleek `RelaxSelectionSheet` menus.
 
 ## Building an Installable APK via GitHub Actions (Manual Workflow)
 
-1. Push this branch to GitHub.
-2. Open the **Actions** tab in your GitHub repository.
-3. Select **Build Android APK** ([`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml)).
-4. Click **Run workflow**, choose `release` (signed & ready to install) or `debug`, and optionally toggle **Publish as a GitHub Release**.
-5. Once complete, download **`Rhyme-Android-release.apk`** from the workflow run's **Artifacts** section and install it directly on any Android 8.0+ (API 26+) device.
+1. Open the **Actions** tab in this GitHub repository.
+2. Select **Build Android APK** ([`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml)).
+3. Click **Run workflow**, choose `release` (signed & ready to install) or `debug`, and optionally toggle **Publish as a GitHub Release**.
+4. Download **`Relax-Android-release`** (`Relax-release.apk`) from the workflow run's **Artifacts** section and install it on any Android 8.0+ (API 26+) device.
 
 ## Local Build
 

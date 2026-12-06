@@ -29,14 +29,14 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- Share Extension equivalent: Share links or notes from TikTok, Instagram, Maps, Chrome -->
+            <!-- Share links, social posts, shareable codes, or notes directly to Relax -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
 
-            <!-- Share Extension equivalent: Share screenshots directly to Rhyme -->
+            <!-- Share screenshots directly to Relax for on-device OCR extraction -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -49,14 +49,26 @@
                 <data android:mimeType="image/*" />
             </intent-filter>
 
-            <!-- Deep links matching Info.plist schemes (rhyme://, roamy://, rhyme.travel) -->
+            <!-- Deep links for functional share codes (relax://join?code=RLXT-...) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="rhyme" />
-                <data android:scheme="roamy" />
+                <data android:scheme="relax" />
             </intent-filter>
         </activity>
+
+        <!-- Home Screen Countdown Widget: Days Until Trip & Days Until Going Home -->
+        <receiver
+            android:name=".widget.RelaxCountdownWidgetReceiver"
+            android:exported="true"
+            android:label="Relax Trip Countdown">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/relax_countdown_widget_info" />
+        </receiver>
     </application>
 </manifest>

@@ -14,9 +14,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -29,36 +28,51 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import travel.rhyme.app.R
-import travel.rhyme.app.data.SeedCatalog
+import travel.rhyme.app.data.DestinationIntel
 import travel.rhyme.app.data.SmartLocationParser
+import travel.rhyme.app.data.WorldPlacesService
 import travel.rhyme.app.model.*
 import travel.rhyme.app.ui.components.*
 import travel.rhyme.app.ui.theme.RhymeColors
+import java.time.LocalDate
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TripDetailScreen(
     trip: Trip,
     allSpots: List<Spot>,
+    mapStyle: MapTileStyle,
+    onMapStyleChange: (MapTileStyle) -> Unit,
     onBack: () -> Unit,
     onSpotClick: (Spot) -> Unit,
-    onAddSpotToTrip: (String, Int?) -> Unit,
+    onAddSpotToTrip: (Spot, Int?) -> Unit,
+    onAddNewDay: () -> Unit,
+    onUpdateTripTitleAndDates: (String, LocalDate, LocalDate) -> Unit,
+    onUpdateDayStartTime: (Int, Int, Int) -> Unit,
+    onUpdateStopDuration: (Int, String, Int) -> Unit,
+    onToggleChecklist: (String) -> Unit,
+    onAddChecklist: (String) -> Unit,
     onReorderStops: (Int, List<String>) -> Unit,
     onMoveStopsToDay: (Int, Int, Set<String>) -> Unit,
     onDeleteStopsFromDay: (Int, Set<String>) -> Unit,
     onUndoEdit: () -> Unit,
     onAddLodging: (TripLodging) -> Unit,
-    onRunAiAssistant: (String) -> AssistantMessage,
+    onGenerateShareCode: () -> String,
+    onRunAiAssistant: suspend (String) -> AssistantMessage,
     onShowToast: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val spotMap = remember(allSpots) { allSpots.associateBy { it.id } }
 
-    // Tabs: -1 = Overview, 0 = Unplanned, 1..N = Day N
+    // Tabs: -1 = Overview, -2 = Checklist, 0 = Unplanned, 1..N = Day N
     var selectedTab by remember { mutableIntStateOf(-1) }
     var isReorderMode by remember { mutableStateOf(false) }
     val selectedReorderSpotIds = remember { mutableStateListOf<String>() }
@@ -66,42 +80,51 @@ fun TripDetailScreen(
     var showInviteSheet by remember { mutableStateOf(false) }
     var showAssistantSheet by remember { mutableStateOf(false) }
     var showAddSpotsSheet by remember { mutableStateOf(false) }
-    var showAddHotelDialog by remember { mutableStateOf(false) }
+    var showEditDatesSheet by remember { mutableStateOf(false) }
+    var showDayStartWheelForDay by remember { mutableStateOf<Int?>(null) }
+    var editingDurationStop by remember { mutableStateOf<Triple<Int, String, Int>?>(null) }
     var showMoveDayPicker by remember { mutableStateOf(false) }
+
+    var destinationIntel by remember(trip.id) { mutableStateOf<DestinationIntel?>(null) }
+
+    LaunchedEffect(trip.id, trip.centerLat, trip.centerLng) {
+        val lat = if (trip.centerLat != 0.0) trip.centerLat else allSpots.firstOrNull { it.city.equals(trip.destination, true) }?.lat ?: 0.0
+        val lng = if (trip.centerLng != 0.0) trip.centerLng else allSpots.firstOrNull { it.city.equals(trip.destination, true) }?.lng ?: 0.0
+        destinationIntel = WorldPlacesService.fetchWeatherAndLocalIntel(lat, lng, trip.countryCode)
+    }
 
     val assistantMessages = remember(trip.id) {
         mutableStateListOf(
             AssistantMessage(
                 id = "welcome",
                 isUser = false,
-                text = "Hi! How can I make ${trip.title} better for you? Try optimizing routes, adding a morning coffee stop, or balancing your days."
+                text = "Ask Relax anything about ${trip.title}: discover real cafés or dinner spots in ${trip.destination}, check live weather & packing essentials, shift morning start times, or run 2-opt route optimization."
             )
         )
     }
 
-    val dayRoutes = remember(trip.days, spotMap) {
-        buildMapDayRoutes(trip.days, spotMap)
-    }
-
+    val dayRoutes = remember(trip.days, spotMap) { buildMapDayRoutes(trip.days, spotMap) }
     val mapSpots = remember(trip, spotMap) {
         (trip.days.flatMap { d -> d.stops.mapNotNull { spotMap[it.spotId] } } +
             trip.unplannedSpotIds.mapNotNull { spotMap[it] }).distinctBy { it.id }
     }
+    val cd = trip.computeCountdown()
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Top Map (matching CreateTrip.mp4 frame 00:35)
         RhymeMapView(
             spots = mapSpots,
             dayRoutes = dayRoutes,
             highlightedDayNumber = if (selectedTab >= 1) selectedTab else null,
+            mapStyle = mapStyle,
+            onMapStyleChange = onMapStyleChange,
             onSpotClick = onSpotClick,
-            showRecenterButton = false,
+            showRecenterButton = true,
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.39f)
+                .fillMaxHeight(0.38f)
         )
 
-        // Top Floating Controls over Map
+        // Top Floating Controls
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -116,7 +139,7 @@ fun TripDetailScreen(
                     .size(40.dp)
                     .shadow(8.dp, CircleShape)
                     .clip(CircleShape)
-                    .background(Color.White)
+                    .background(RhymeColors.SurfaceWhite)
             ) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = RhymeColors.InkPrimary)
             }
@@ -127,14 +150,14 @@ fun TripDetailScreen(
                         modifier = Modifier
                             .shadow(8.dp, RoundedCornerShape(20.dp))
                             .clip(RoundedCornerShape(20.dp))
-                            .background(Color.White)
-                            .clickable(onClick = onUndoEdit)
+                            .background(RhymeColors.SurfaceWhite)
+                            .bouncyClickable(onClick = onUndoEdit)
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = "Undo", modifier = Modifier.size(16.dp))
-                        Text("Undo", style = MaterialTheme.typography.labelMedium)
+                        Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = "Undo", tint = RhymeColors.InkPrimary, modifier = Modifier.size(16.dp))
+                        Text("Undo", style = MaterialTheme.typography.labelMedium, color = RhymeColors.InkPrimary)
                     }
 
                     IconButton(
@@ -157,9 +180,9 @@ fun TripDetailScreen(
                             .size(40.dp)
                             .shadow(8.dp, CircleShape)
                             .clip(CircleShape)
-                            .background(Color.White)
+                            .background(RhymeColors.SurfaceWhite)
                     ) {
-                        Icon(painter = painterResource(R.drawable.ic_share), contentDescription = "Share Trip", modifier = Modifier.size(18.dp))
+                        Icon(painter = painterResource(R.drawable.ic_share), contentDescription = "Share Trip Code", tint = RhymeColors.InkPrimary, modifier = Modifier.size(18.dp))
                     }
                     IconButton(
                         onClick = {
@@ -170,7 +193,7 @@ fun TripDetailScreen(
                             .size(40.dp)
                             .shadow(8.dp, CircleShape)
                             .clip(CircleShape)
-                            .background(Color.White)
+                            .background(RhymeColors.SurfaceWhite)
                     ) {
                         Icon(Icons.Rounded.SwapVert, contentDescription = "Reorder", tint = RhymeColors.InkPrimary)
                     }
@@ -183,36 +206,31 @@ fun TripDetailScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .fillMaxHeight(0.66f)
+                .fillMaxHeight(0.67f)
                 .shadow(22.dp, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .background(Color.White)
+                .background(RhymeColors.SurfaceWhite)
                 .navigationBarsPadding()
         ) {
-            // Grabber handle
             Box(
                 modifier = Modifier
                     .padding(top = 10.dp, bottom = 6.dp)
                     .width(38.dp)
                     .height(4.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFFDADCE0))
+                    .background(RhymeColors.BorderSubtle)
                     .align(Alignment.CenterHorizontally)
             )
 
-            // Trip Header (Cover + Title + Dates Pill + Collaborators)
+            // Trip Header + Tappable Dates/Countdown Pill
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 8.dp),
+                    .padding(horizontal = 18.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                SpotImageThumbnail(
-                    imageUrl = trip.coverUrl,
-                    cornerRadius = 16.dp,
-                    modifier = Modifier.size(64.dp)
-                )
+                SpotImageThumbnail(trip.coverUrl, SpotCategory.ATTRACTIONS, 16.dp, Modifier.size(62.dp))
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -220,28 +238,30 @@ fun TripDetailScreen(
                         style = MaterialTheme.typography.headlineSmall,
                         color = RhymeColors.InkPrimary,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.bouncyClickable { showEditDatesSheet = true }
                     )
                     Spacer(modifier = Modifier.height(3.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "${trip.days.size} Days · ${trip.totalSpotCount} spots",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = RhymeColors.InkSecondary
-                        )
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(RhymeColors.RhymeBlueSoft)
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                                .bouncyClickable(haptic = true) { showEditDatesSheet = true }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(Icons.Rounded.CalendarToday, contentDescription = null, tint = RhymeColors.RhymeBlue, modifier = Modifier.size(11.dp))
-                            Text(trip.dateRangeText, style = MaterialTheme.typography.labelSmall, color = RhymeColors.RhymeBlueDark)
+                            Icon(painter = painterResource(R.drawable.ic_calendar_clock), contentDescription = null, tint = RhymeColors.RhymeBlue, modifier = Modifier.size(12.dp))
+                            val cdSummary = when (cd.phase) {
+                                TripPhase.UPCOMING -> "${cd.daysUntilDeparture}d to trip · ${cd.daysUntilGoingHome}d to home"
+                                TripPhase.ON_TRIP -> "Day ${cd.currentTripDay} · ${cd.daysUntilGoingHome}d until home"
+                                else -> trip.dateRangeText.ifBlank { "Set dates" }
+                            }
+                            Text(cdSummary, style = MaterialTheme.typography.labelSmall, color = RhymeColors.RhymeBlueDark)
                         }
                     }
                     Spacer(modifier = Modifier.height(6.dp))
@@ -252,57 +272,72 @@ fun TripDetailScreen(
                 }
             }
 
-            // Tab Strip: Overview | Unplanned | Day 1 | Day 2 ...
+            // Sub-tab Strip (all custom vector icons, zero emojis!)
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 item {
-                    TripSubTabPill(
-                        label = "Overview",
-                        leadingEmoji = "🗺️",
-                        selected = selectedTab == -1,
-                        onClick = { selectedTab = -1; isReorderMode = false }
-                    )
+                    TripSubTabPill("Overview", R.drawable.ic_globe_outline, selectedTab == -1) {
+                        selectedTab = -1; isReorderMode = false
+                    }
                 }
                 item {
-                    TripSubTabPill(
-                        label = if (trip.unplannedSpotIds.isNotEmpty()) "Unplanned (${trip.unplannedSpotIds.size})" else "Unplanned",
-                        leadingEmoji = "🧭",
-                        selected = selectedTab == 0,
-                        onClick = { selectedTab = 0; isReorderMode = false }
-                    )
+                    TripSubTabPill("Checklist (${trip.checklist.count { it.isChecked }}/${trip.checklist.size})", R.drawable.ic_bullet_list, selectedTab == -2) {
+                        selectedTab = -2; isReorderMode = false
+                    }
+                }
+                item {
+                    val unpLabel = if (trip.unplannedSpotIds.isNotEmpty()) "Unplanned (${trip.unplannedSpotIds.size})" else "Unplanned"
+                    TripSubTabPill(unpLabel, R.drawable.ic_compass_pointer, selectedTab == 0) {
+                        selectedTab = 0; isReorderMode = false
+                    }
                 }
                 items(trip.days) { day ->
-                    TripSubTabPill(
-                        label = "Day ${day.dayNumber}",
-                        leadingEmoji = null,
-                        selected = selectedTab == day.dayNumber,
-                        onClick = { selectedTab = day.dayNumber }
-                    )
+                    TripSubTabPill("Day ${day.dayNumber}", null, selectedTab == day.dayNumber) {
+                        selectedTab = day.dayNumber
+                    }
+                }
+                item {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(RhymeColors.RhymeBlueSoft)
+                            .bouncyClickable(haptic = true, onClick = onAddNewDay)
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Text("+ Day", style = MaterialTheme.typography.labelLarge, color = RhymeColors.RhymeBlueDark)
+                    }
                 }
             }
 
             HorizontalDivider(color = RhymeColors.BorderSubtle.copy(alpha = 0.7f))
 
-            // Tab Body
             Box(modifier = Modifier.weight(1f)) {
                 when {
                     selectedTab == -1 -> TripOverviewTabContent(
                         trip = trip,
+                        intel = destinationIntel,
                         spotMap = spotMap,
                         onSelectDay = { selectedTab = it },
-                        onAddHotelClick = { showAddHotelDialog = true },
+                        onEditDatesClick = { showEditDatesSheet = true },
                         onAddSpotsClick = { showAddSpotsSheet = true }
+                    )
+                    selectedTab == -2 -> TripChecklistTabContent(
+                        checklist = trip.checklist,
+                        onToggle = onToggleChecklist,
+                        onAdd = onAddChecklist
                     )
                     selectedTab == 0 -> TripUnplannedTabContent(
                         trip = trip,
                         spotMap = spotMap,
                         onSpotClick = onSpotClick,
-                        onAssignToDay = { spotId, dayNum -> onAddSpotToTrip(spotId, dayNum) },
+                        onAssignToDay = { sp, dayNum -> onAddSpotToTrip(sp, dayNum) },
                         onAutoFitAll = {
-                            onRunAiAssistant("Fit all unplanned places evenly across my days")
-                            onShowToast("Placed all unplanned spots into your days!")
+                            scope.launch {
+                                onRunAiAssistant("Fit all unplanned places evenly across my days")
+                                onShowToast("Fitted unplanned places into your days!")
+                            }
                         },
                         onAddMoreClick = { showAddSpotsSheet = true }
                     )
@@ -318,6 +353,10 @@ fun TripDetailScreen(
                                 onToggleReorderBanner = {
                                     isReorderMode = !isReorderMode
                                     selectedReorderSpotIds.clear()
+                                },
+                                onEditStartTime = { showDayStartWheelForDay = activeDay.dayNumber },
+                                onEditStopDuration = { spotId, curMins ->
+                                    editingDurationStop = Triple(activeDay.dayNumber, spotId, curMins)
                                 },
                                 onToggleSelectReorder = { id ->
                                     if (id in selectedReorderSpotIds) selectedReorderSpotIds.remove(id)
@@ -339,13 +378,12 @@ fun TripDetailScreen(
                     }
                 }
 
-                // Floating Ask Rhyme Assistant Pill (bottom-right) or Reorder Action Bar
                 if (isReorderMode && selectedTab >= 1) {
                     Row(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .background(Color.White)
+                            .background(RhymeColors.SurfaceWhite)
                             .border(1.dp, RhymeColors.BorderSubtle)
                             .padding(horizontal = 18.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -375,14 +413,14 @@ fun TripDetailScreen(
                         ) {
                             Icon(Icons.Rounded.Cancel, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Delete (${selectedReorderSpotIds.size})")
+                            Text("Remove (${selectedReorderSpotIds.size})")
                         }
                     }
                 } else {
                     ExtendedFloatingActionButton(
                         onClick = { showAssistantSheet = true },
                         containerColor = RhymeColors.DarkPill,
-                        contentColor = Color.White,
+                        contentColor = RhymeColors.DarkPillContent,
                         shape = RoundedCornerShape(26.dp),
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
@@ -390,18 +428,19 @@ fun TripDetailScreen(
                     ) {
                         Icon(painter = painterResource(R.drawable.ic_sparkle_ai), contentDescription = null, tint = RhymeColors.RhymeSky, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Ask Rhyme", style = MaterialTheme.typography.labelLarge)
+                        Text("Ask Relax", style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }
         }
     }
 
-    // Invite Friends Boarding-Pass Ticket Sheet (matching TripInvite.mp4 frame 00:02)
+    // Functional Cross-Device Share Code Sheet (RLXT-...)
     if (showInviteSheet) {
+        val fullShareCode = remember(trip) { onGenerateShareCode() }
         ModalBottomSheet(
             onDismissRequest = { showInviteSheet = false },
-            containerColor = Color.White,
+            containerColor = RhymeColors.SurfaceWhite,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
         ) {
             Column(
@@ -416,15 +455,14 @@ fun TripDetailScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Invite Friends", style = MaterialTheme.typography.headlineSmall)
+                    Text("Share Functional Trip Code", style = MaterialTheme.typography.headlineSmall, color = RhymeColors.InkPrimary)
                     IconButton(onClick = { showInviteSheet = false }) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close")
+                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = RhymeColors.InkPrimary)
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
-                // Boarding-pass Ticket Card
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -432,89 +470,74 @@ fun TripDetailScreen(
                         .clip(RoundedCornerShape(24.dp))
                         .background(RhymeColors.SurfaceElevated)
                         .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(24.dp))
-                        .padding(20.dp)
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("${trip.flag} ${trip.country}", style = MaterialTheme.typography.labelLarge, color = RhymeColors.InkSecondary)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            CountryIsoBadge(trip.countryCode)
+                            Text(trip.country, style = MaterialTheme.typography.labelLarge, color = RhymeColors.InkSecondary)
+                        }
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(RhymeColors.RhymeBlueSoft)
                                 .padding(horizontal = 10.dp, vertical = 4.dp)
                         ) {
-                            Text("${trip.totalSpotCount} spots", style = MaterialTheme.typography.labelSmall, color = RhymeColors.RhymeBlueDark)
+                            Text("${trip.totalSpotCount} spots · ${trip.days.size} days", style = MaterialTheme.typography.labelSmall, color = RhymeColors.RhymeBlueDark)
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text("${trip.title} 🍕🍝", style = MaterialTheme.typography.headlineSmall)
-
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Text(trip.title, style = MaterialTheme.typography.headlineSmall, color = RhymeColors.InkPrimary)
                     Text(
-                        text = "TRIP TIMELINE",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = RhymeColors.InkTertiary,
-                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                        text = "Contains your complete itinerary, spots & GPS coordinates. Any friend can paste this code in Relax → Join Code to import it offline or online.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RhymeColors.InkSecondary
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Start\n${trip.dateRangeText.substringBefore("-").trim()}", style = MaterialTheme.typography.titleSmall)
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color.White)
-                                .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(14.dp))
-                                .padding(horizontal = 14.dp, vertical = 6.dp)
-                        ) {
-                            Text("${trip.days.size} Days", style = MaterialTheme.typography.labelLarge, color = RhymeColors.RhymeBlue)
-                        }
-                        Text("End\n${trip.dateRangeText.substringAfter("-", "Jun 3").trim()}", style = MaterialTheme.typography.titleSmall)
-                    }
 
-                    Spacer(modifier = Modifier.height(16.dp))
-                    HorizontalDivider(color = RhymeColors.BorderSubtle)
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    val shareLink = "rhyme.travel/invite/${trip.inviteCode}"
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .background(Color.White)
+                            .background(RhymeColors.SurfaceWhite)
                             .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(14.dp))
-                            .clickable {
+                            .bouncyClickable(haptic = true) {
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("Trip Invite", shareLink))
-                                onShowToast("Copied invite link & code (${trip.inviteCode})")
+                                cm.setPrimaryClip(ClipData.newPlainText("Relax Trip Code", fullShareCode))
+                                onShowToast("Copied full RLXT- share code!")
                             }
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(shareLink, style = MaterialTheme.typography.titleSmall, color = RhymeColors.InkPrimary)
-                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", tint = RhymeColors.RhymeBlue, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = fullShareCode.take(30) + "…",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = RhymeColors.InkPrimary
+                        )
+                        Icon(painter = painterResource(R.drawable.ic_copy), contentDescription = "Copy", tint = RhymeColors.RhymeBlue, modifier = Modifier.size(18.dp))
                     }
                 }
 
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(18.dp))
 
                 RhymePrimaryPillButton(
-                    text = "Share Invite",
-                    leadingIcon = { Icon(Icons.Rounded.IosShare, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    text = "Share Trip Code & Link",
+                    backgroundColor = RhymeColors.RhymeBlue,
+                    leadingIcon = { Icon(painter = painterResource(R.drawable.ic_share), contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp)) },
                     onClick = {
                         val send = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, "Join my \"${trip.title}\" on Rhyme! Code: ${trip.inviteCode} · https://rhyme.travel/invite/${trip.inviteCode}")
+                            putExtra(
+                                Intent.EXTRA_TEXT,
+                                "Import my \"${trip.title}\" (${trip.destination}) on Relax!\n\nLink: relax://join?code=$fullShareCode\n\nOr paste code directly:\n$fullShareCode"
+                            )
                         }
-                        context.startActivity(Intent.createChooser(send, "Share Trip Invite"))
+                        context.startActivity(Intent.createChooser(send, "Share Relax Trip"))
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -523,12 +546,25 @@ fun TripDetailScreen(
         }
     }
 
-    // AI Trip Assistant Sheet
+    // Smart Ask Relax AI Assistant Sheet
     if (showAssistantSheet) {
         var inputPrompt by remember { mutableStateOf("") }
+        var isThinking by remember { mutableStateOf(false) }
+
+        fun submitPrompt(q: String) {
+            if (q.isBlank() || isThinking) return
+            assistantMessages.add(AssistantMessage("u_${System.currentTimeMillis()}", true, q))
+            scope.launch {
+                isThinking = true
+                val reply = onRunAiAssistant(q)
+                assistantMessages.add(reply)
+                isThinking = false
+            }
+        }
+
         ModalBottomSheet(
             onDismissRequest = { showAssistantSheet = false },
-            containerColor = Color.White,
+            containerColor = RhymeColors.SurfaceWhite,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
         ) {
             Column(
@@ -544,32 +580,28 @@ fun TripDetailScreen(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(painter = painterResource(R.drawable.ic_sparkle_ai), contentDescription = null, tint = RhymeColors.RhymeBlue, modifier = Modifier.size(18.dp))
-                        Text("Rhyme Trip Assistant", style = MaterialTheme.typography.headlineSmall)
+                        Text("Ask Relax Assistant", style = MaterialTheme.typography.headlineSmall, color = RhymeColors.InkPrimary)
                     }
                     IconButton(onClick = { showAssistantSheet = false }) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close")
+                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = RhymeColors.InkPrimary)
                     }
                 }
 
-                // Quick AI Suggestion Chips
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.padding(vertical = 8.dp)
                 ) {
                     val suggestions = listOf(
+                        "Add a specialty coffee shop to Day 1",
+                        "Weather, currency, plugs & packing",
+                        "Find local dinner restaurants",
+                        "Slow mornings · start at 10:30 AM",
                         "Optimize all routes",
-                        "Add a cozy coffee spot to Day 1",
-                        "Even out the days",
-                        "Spread over one more day",
-                        "Use public transit"
+                        "Spread over one more day"
                     )
                     items(suggestions) { sug ->
                         SuggestionChip(
-                            onClick = {
-                                assistantMessages.add(AssistantMessage("u_${System.currentTimeMillis()}", true, sug))
-                                val reply = onRunAiAssistant(sug)
-                                assistantMessages.add(reply)
-                            },
+                            onClick = { submitPrompt(sug) },
                             label = { Text(sug, style = MaterialTheme.typography.labelMedium) }
                         )
                     }
@@ -578,7 +610,7 @@ fun TripDetailScreen(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 160.dp, max = 280.dp),
+                        .heightIn(min = 170.dp, max = 290.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(assistantMessages) { msg ->
@@ -594,7 +626,7 @@ fun TripDetailScreen(
                                         .background(RhymeColors.SuccessGreenBg)
                                         .padding(horizontal = 8.dp, vertical = 3.dp)
                                 ) {
-                                    Text("✓ ${msg.actionBadge}", style = MaterialTheme.typography.labelSmall, color = RhymeColors.SuccessGreen)
+                                    Text(msg.actionBadge, style = MaterialTheme.typography.labelSmall, color = RhymeColors.SuccessGreen)
                                 }
                             }
                             Box(
@@ -611,6 +643,14 @@ fun TripDetailScreen(
                             }
                         }
                     }
+                    if (isThinking) {
+                        item {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = RhymeColors.RhymeBlue)
+                                Text("Searching live places & optimizing...", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)
+                            }
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
@@ -623,19 +663,16 @@ fun TripDetailScreen(
                     OutlinedTextField(
                         value = inputPrompt,
                         onValueChange = { inputPrompt = it },
-                        placeholder = { Text("Ask about this trip…") },
+                        placeholder = { Text("Ask Relax to find places, adjust times, check weather...") },
                         singleLine = true,
                         shape = RoundedCornerShape(22.dp),
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(
                         onClick = {
-                            if (inputPrompt.isNotBlank()) {
-                                val q = inputPrompt
-                                inputPrompt = ""
-                                assistantMessages.add(AssistantMessage("u_${System.currentTimeMillis()}", true, q))
-                                assistantMessages.add(onRunAiAssistant(q))
-                            }
+                            val q = inputPrompt
+                            inputPrompt = ""
+                            submitPrompt(q)
                         },
                         modifier = Modifier
                             .size(46.dp)
@@ -650,42 +687,75 @@ fun TripDetailScreen(
         }
     }
 
-    // Add Spots to Trip Sheet
+    // Worldwide Search & Add Spot to Active Day Sheet
     if (showAddSpotsSheet) {
         val targetDay = if (selectedTab >= 1) selectedTab else 1
-        ModalBottomSheet(
-            onDismissRequest = { showAddSpotsSheet = false },
-            containerColor = Color.White
-        ) {
+        var liveSearch by remember { mutableStateOf("") }
+        var liveHits by remember { mutableStateOf<List<Spot>>(emptyList()) }
+        var searching by remember { mutableStateOf(false) }
+
+        ModalBottomSheet(onDismissRequest = { showAddSpotsSheet = false }, containerColor = RhymeColors.SurfaceWhite) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 10.dp)
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("Add Spots to Day $targetDay", style = MaterialTheme.typography.headlineSmall)
-                Spacer(modifier = Modifier.height(12.dp))
+                Text("Add Places to Day $targetDay", style = MaterialTheme.typography.headlineSmall, color = RhymeColors.InkPrimary)
+                OutlinedTextField(
+                    value = liveSearch,
+                    onValueChange = { q ->
+                        liveSearch = q
+                        scope.launch {
+                            if (q.length >= 2) {
+                                delay(250)
+                                if (liveSearch == q) {
+                                    searching = true
+                                    liveHits = WorldPlacesService.searchPlacesWorldwide(
+                                        query = "$q ${trip.destination}",
+                                        biasLat = trip.centerLat.takeIf { it != 0.0 },
+                                        biasLng = trip.centerLng.takeIf { it != 0.0 },
+                                        limit = 10
+                                    )
+                                    searching = false
+                                }
+                            } else {
+                                liveHits = emptyList()
+                            }
+                        }
+                    },
+                    placeholder = { Text("Search any place in ${trip.destination} or worldwide...") },
+                    trailingIcon = {
+                        if (searching) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                val displayList = if (liveHits.isNotEmpty()) liveHits else allSpots
                 LazyColumn(
-                    modifier = Modifier.heightIn(max = 360.dp),
+                    modifier = Modifier.heightIn(max = 320.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(allSpots) { sp ->
+                    items(displayList) { sp ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
-                                .clickable {
-                                    onAddSpotToTrip(sp.id, targetDay)
+                                .bouncyClickable {
+                                    onAddSpotToTrip(sp, targetDay)
                                     showAddSpotsSheet = false
                                 }
                                 .padding(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            SpotImageThumbnail(sp.imageUrl, sp.category, 12.dp, Modifier.size(50.dp))
+                            SpotImageThumbnail(sp.imageUrl, sp.category, 12.dp, Modifier.size(48.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(sp.name, style = MaterialTheme.typography.titleSmall)
-                                Text("${sp.flag} ${sp.city} · ${sp.category.label}", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)
+                                Text(sp.name, style = MaterialTheme.typography.titleSmall, color = RhymeColors.InkPrimary)
+                                Text("${sp.city}, ${sp.country} · ${sp.category.label}", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)
                             }
                             Icon(Icons.Rounded.AddCircle, contentDescription = "Add", tint = RhymeColors.RhymeBlue)
                         }
@@ -695,76 +765,156 @@ fun TripDetailScreen(
         }
     }
 
-    // Add Hotel Dialog
-    if (showAddHotelDialog) {
-        val hotels = SeedCatalog.sampleHotelsByCity[trip.destination]
-            ?: SeedCatalog.sampleHotelsByCity["Rome"].orEmpty()
-        AlertDialog(
-            onDismissRequest = { showAddHotelDialog = false },
-            containerColor = Color.White,
-            title = { Text("Add hotel or lodging") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    hotels.forEach { hotel ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(RhymeColors.SurfaceMuted)
-                                .clickable {
-                                    onAddLodging(hotel)
-                                    showAddHotelDialog = false
-                                }
-                                .padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text("🛏️", fontSize = 18.sp)
-                            Column {
-                                Text(hotel.name, style = MaterialTheme.typography.titleSmall)
-                                Text("★ ${hotel.rating} · ${hotel.city}", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showAddHotelDialog = false }) { Text("Close") }
+    // Edit Trip Title & Scrolling Date Wheels Sheet
+    if (showEditDatesSheet) {
+        var titleDraft by remember(trip.title) { mutableStateOf(trip.title) }
+        var sDate by remember(trip.startDateIso) {
+            mutableStateOf(runCatching { LocalDate.parse(trip.startDateIso) }.getOrDefault(LocalDate.now().plusDays(7)))
+        }
+        var eDate by remember(trip.endDateIso) {
+            mutableStateOf(runCatching { LocalDate.parse(trip.endDateIso) }.getOrDefault(sDate.plusDays((trip.days.size - 1).coerceAtLeast(1).toLong())))
+        }
+
+        ModalBottomSheet(onDismissRequest = { showEditDatesSheet = false }, containerColor = RhymeColors.SurfaceWhite) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text("Edit Trip & Countdown Dates", style = MaterialTheme.typography.headlineSmall, color = RhymeColors.InkPrimary)
+                OutlinedTextField(
+                    value = titleDraft,
+                    onValueChange = { titleDraft = it },
+                    label = { Text("Trip Title") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                RelaxDateWheelSelector(
+                    startDate = sDate,
+                    endDate = eDate,
+                    onDatesChanged = { s, e -> sDate = s; eDate = e }
+                )
+                RhymePrimaryPillButton(
+                    text = "Save Dates & Countdown",
+                    backgroundColor = RhymeColors.RhymeBlue,
+                    onClick = {
+                        onUpdateTripTitleAndDates(titleDraft, sDate, eDate)
+                        showEditDatesSheet = false
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(8.dp))
             }
-        )
+        }
     }
 
-    // Move stops to another day dialog
-    if (showMoveDayPicker) {
-        AlertDialog(
-            onDismissRequest = { showMoveDayPicker = false },
-            containerColor = Color.White,
-            title = { Text("Move to Day") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    trip.days.filter { it.dayNumber != selectedTab }.forEach { targetDay ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(RhymeColors.SurfaceMuted)
-                                .clickable {
-                                    onMoveStopsToDay(selectedTab, targetDay.dayNumber, selectedReorderSpotIds.toSet())
-                                    selectedReorderSpotIds.clear()
-                                    showMoveDayPicker = false
-                                }
-                                .padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("Day ${targetDay.dayNumber} · ${targetDay.areaTitle}", style = MaterialTheme.typography.titleSmall)
-                            Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
-                        }
-                    }
+    // 3D Scrolling Time Wheel Picker for Day Start Time
+    showDayStartWheelForDay?.let { dayNum ->
+        val dayObj = trip.days.find { it.dayNumber == dayNum }
+        val hours = remember { (6..15).toList() }
+        val mins = remember { listOf(0, 15, 30, 45) }
+        var chosenHour by remember(dayNum) { mutableIntStateOf(dayObj?.startHour ?: 9) }
+        var chosenMin by remember(dayNum) { mutableIntStateOf(dayObj?.startMinute ?: 0) }
+
+        ModalBottomSheet(onDismissRequest = { showDayStartWheelForDay = null }, containerColor = RhymeColors.SurfaceWhite) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 22.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text("Day $dayNum Start Time", style = MaterialTheme.typography.headlineSmall, color = RhymeColors.InkPrimary)
+                Row(
+                    modifier = Modifier.fillMaxWidth(0.75f),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    RelaxWheelPicker(
+                        items = hours,
+                        selectedIndex = hours.indexOf(chosenHour).coerceAtLeast(0),
+                        onSelectedIndexChange = { chosenHour = hours[it] },
+                        itemLabel = { h ->
+                            val h12 = if (h > 12) h - 12 else h
+                            val ap = if (h >= 12) "PM" else "AM"
+                            "$h12 $ap"
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    RelaxWheelPicker(
+                        items = mins,
+                        selectedIndex = mins.indexOf(chosenMin).coerceAtLeast(0),
+                        onSelectedIndexChange = { chosenMin = mins[it] },
+                        itemLabel = { m -> String.format(Locale.US, ":%02d", m) },
+                        modifier = Modifier.weight(1f)
+                    )
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showMoveDayPicker = false }) { Text("Cancel") }
+                RhymePrimaryPillButton(
+                    text = "Apply Start Time",
+                    backgroundColor = RhymeColors.RhymeBlue,
+                    onClick = {
+                        onUpdateDayStartTime(dayNum, chosenHour, chosenMin)
+                        showDayStartWheelForDay = null
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
+        }
+    }
+
+    // 3D Scrolling Duration Wheel Picker for Stop
+    editingDurationStop?.let { (dayNum, spotId, initialMins) ->
+        val options = remember { listOf(30, 45, 60, 75, 90, 120, 150, 180, 240) }
+        var selectedMins by remember { mutableIntStateOf(initialMins) }
+        ModalBottomSheet(onDismissRequest = { editingDurationStop = null }, containerColor = RhymeColors.SurfaceWhite) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 22.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text("Stop Duration", style = MaterialTheme.typography.headlineSmall, color = RhymeColors.InkPrimary)
+                RelaxWheelPicker(
+                    items = options,
+                    selectedIndex = options.indexOf(selectedMins).let { if (it >= 0) it else 3 },
+                    onSelectedIndexChange = { selectedMins = options[it] },
+                    itemLabel = { m ->
+                        val h = m / 60
+                        val r = m % 60
+                        if (h > 0 && r > 0) "${h}h ${r}m" else if (h > 0) "${h} hr" else "${m} min"
+                    },
+                    modifier = Modifier.fillMaxWidth(0.65f)
+                )
+                RhymePrimaryPillButton(
+                    text = "Update Schedule",
+                    backgroundColor = RhymeColors.RhymeBlue,
+                    onClick = {
+                        onUpdateStopDuration(dayNum, spotId, selectedMins)
+                        editingDurationStop = null
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+    }
+
+    if (showMoveDayPicker) {
+        RelaxSelectionSheet(
+            title = "Move Selected Stops To",
+            options = trip.days.filter { it.dayNumber != selectedTab }.map { d ->
+                SheetOptionItem(d.dayNumber, "Day ${d.dayNumber}", d.areaTitle, R.drawable.ic_calendar)
+            },
+            selectedValue = null,
+            onSelect = { targetDay ->
+                onMoveStopsToDay(selectedTab, targetDay, selectedReorderSpotIds.toSet())
+                selectedReorderSpotIds.clear()
+            },
+            onDismiss = { showMoveDayPicker = false }
         )
     }
 }
@@ -772,7 +922,7 @@ fun TripDetailScreen(
 @Composable
 private fun TripSubTabPill(
     label: String,
-    leadingEmoji: String?,
+    iconRes: Int?,
     selected: Boolean,
     onClick: () -> Unit
 ) {
@@ -780,18 +930,23 @@ private fun TripSubTabPill(
         modifier = Modifier
             .clip(RoundedCornerShape(20.dp))
             .background(if (selected) RhymeColors.DarkPill else RhymeColors.SurfaceMuted)
-            .clickable(onClick = onClick)
+            .bouncyClickable(haptic = true, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        if (leadingEmoji != null) {
-            Text(leadingEmoji, fontSize = 13.sp)
+        if (iconRes != null) {
+            Icon(
+                painter = painterResource(iconRes),
+                contentDescription = null,
+                tint = if (selected) RhymeColors.DarkPillContent else RhymeColors.InkSecondary,
+                modifier = Modifier.size(14.dp)
+            )
         }
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge,
-            color = if (selected) Color.White else RhymeColors.InkSecondary
+            color = if (selected) RhymeColors.DarkPillContent else RhymeColors.InkSecondary
         )
     }
 }
@@ -799,16 +954,54 @@ private fun TripSubTabPill(
 @Composable
 private fun TripOverviewTabContent(
     trip: Trip,
+    intel: DestinationIntel?,
     spotMap: Map<String, Spot>,
     onSelectDay: (Int) -> Unit,
-    onAddHotelClick: () -> Unit,
+    onEditDatesClick: () -> Unit,
     onAddSpotsClick: () -> Unit
 ) {
     LazyColumn(
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 90.dp),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 92.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Add hotel or transport card (matching CreateTrip.mp4 frame 00:35)
+        // Live Weather & Local Travel Essentials Card
+        if (intel != null) {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(RhymeColors.SurfaceElevated)
+                        .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(20.dp))
+                        .padding(15.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(painter = painterResource(R.drawable.ic_morning_sun), contentDescription = null, tint = RhymeColors.WarmNoteAccent, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = "${trip.destination} Essentials",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = RhymeColors.InkPrimary
+                            )
+                        }
+                        val weatherBadge = intel.temperatureC?.let { "${it.toInt()}°C · ${intel.weatherSummary}" } ?: intel.weatherSummary
+                        Text(weatherBadge, style = MaterialTheme.typography.labelMedium, color = RhymeColors.RhymeBlue)
+                    }
+                    Text(
+                        text = "${intel.currencyText}  •  ${intel.plugText}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RhymeColors.InkSecondary
+                    )
+                }
+            }
+        }
+
+        // Stay / Dates Quick Card
         item {
             Row(
                 modifier = Modifier
@@ -816,7 +1009,7 @@ private fun TripOverviewTabContent(
                     .clip(RoundedCornerShape(20.dp))
                     .background(RhymeColors.SurfaceElevated)
                     .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(20.dp))
-                    .clickable(onClick = onAddHotelClick)
+                    .bouncyClickable(onClick = onEditDatesClick)
                     .padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -825,26 +1018,27 @@ private fun TripOverviewTabContent(
                     modifier = Modifier
                         .size(40.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(RhymeColors.SurfaceMuted),
+                        .background(RhymeColors.RhymeBlueSoft),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, tint = RhymeColors.InkSecondary)
+                    Icon(painter = painterResource(R.drawable.ic_action_hotel), contentDescription = null, tint = Color.Unspecified, modifier = Modifier.size(20.dp))
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (trip.lodgings.isNotEmpty()) trip.lodgings.first().name else "Add hotel or transport",
-                        style = MaterialTheme.typography.titleSmall
+                        text = if (trip.lodgings.isNotEmpty()) trip.lodgings.first().name else "Edit Dates & Countdown",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = RhymeColors.InkPrimary
                     )
                     Text(
-                        text = if (trip.lodgings.isNotEmpty()) "🛏️ ${trip.lodgings.first().city} · Tap to update" else "Hotel, train, flight, ferry...",
+                        text = trip.dateRangeText.ifBlank { "Tap to set departure & going-home dates" },
                         style = MaterialTheme.typography.bodySmall,
                         color = RhymeColors.InkSecondary
                     )
                 }
+                Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = RhymeColors.InkTertiary)
             }
         }
 
-        // Day Summary Photo-Strip Cards (matching CreateTrip.mp4 frame 00:35)
         itemsIndexed(trip.days) { idx, day ->
             val dayColor = RhymeColors.DayColors[idx % RhymeColors.DayColors.size]
             val daySpots = day.stops.mapNotNull { spotMap[it.spotId] }
@@ -854,9 +1048,9 @@ private fun TripOverviewTabContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(22.dp))
-                    .background(Color.White)
+                    .background(RhymeColors.SurfaceWhite)
                     .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(22.dp))
-                    .clickable { onSelectDay(day.dayNumber) }
+                    .bouncyClickable { onSelectDay(day.dayNumber) }
                     .padding(15.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -874,25 +1068,18 @@ private fun TripOverviewTabContent(
                         ) {
                             Text("Day ${day.dayNumber}", style = MaterialTheme.typography.labelSmall, color = Color.White)
                         }
-                        Text(day.areaTitle, style = MaterialTheme.typography.titleMedium)
+                        Text(day.areaTitle, style = MaterialTheme.typography.titleMedium, color = RhymeColors.InkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    Icon(Icons.Rounded.Bed, contentDescription = null, tint = RhymeColors.InkTertiary, modifier = Modifier.size(18.dp))
                 }
 
-                // Photo Strip
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     daySpots.take(4).forEach { sp ->
-                        SpotImageThumbnail(
-                            imageUrl = sp.imageUrl,
-                            category = sp.category,
-                            cornerRadius = 12.dp,
-                            modifier = Modifier.size(62.dp)
-                        )
+                        SpotImageThumbnail(sp.imageUrl, sp.category, 12.dp, Modifier.size(60.dp))
                     }
                     if (daySpots.size > 4) {
                         Box(
                             modifier = Modifier
-                                .size(62.dp)
+                                .size(60.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(RhymeColors.SurfaceMuted),
                             contentAlignment = Alignment.Center
@@ -902,22 +1089,91 @@ private fun TripOverviewTabContent(
                     } else if (daySpots.isEmpty()) {
                         Box(
                             modifier = Modifier
-                                .height(62.dp)
+                                .height(56.dp)
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(RhymeColors.SurfaceMuted)
-                                .clickable(onClick = onAddSpotsClick),
+                                .bouncyClickable(onClick = onAddSpotsClick),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("+ Add spots to Day ${day.dayNumber}", style = MaterialTheme.typography.labelMedium, color = RhymeColors.RhymeBlue)
+                            Text("+ Add places to Day ${day.dayNumber}", style = MaterialTheme.typography.labelMedium, color = RhymeColors.RhymeBlue)
                         }
                     }
                 }
 
                 Text(
-                    text = String.format(java.util.Locale.US, "%.1fkm • %d spots", distKm, daySpots.size),
+                    text = String.format(java.util.Locale.US, "%.1f km route · %d stops", distKm, daySpots.size),
                     style = MaterialTheme.typography.bodySmall,
                     color = RhymeColors.InkSecondary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TripChecklistTabContent(
+    checklist: List<TripChecklistItem>,
+    onToggle: (String) -> Unit,
+    onAdd: (String) -> Unit
+) {
+    var newItem by remember { mutableStateOf("") }
+
+    LazyColumn(
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 92.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = newItem,
+                    onValueChange = { newItem = it },
+                    placeholder = { Text("Add packing or booking task...") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f)
+                )
+                Button(
+                    onClick = {
+                        if (newItem.isNotBlank()) {
+                            onAdd(newItem)
+                            newItem = ""
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = RhymeColors.RhymeBlue),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Text("Add")
+                }
+            }
+        }
+
+        items(checklist, key = { it.id }) { item ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(RhymeColors.SurfaceElevated)
+                    .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(16.dp))
+                    .bouncyClickable(haptic = true) { onToggle(item.id) }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = if (item.isChecked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                    contentDescription = null,
+                    tint = if (item.isChecked) RhymeColors.SuccessGreen else RhymeColors.InkTertiary
+                )
+                Text(
+                    text = item.text,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (item.isChecked) RhymeColors.InkTertiary else RhymeColors.InkPrimary,
+                    textDecoration = if (item.isChecked) TextDecoration.LineThrough else TextDecoration.None
                 )
             }
         }
@@ -929,7 +1185,7 @@ private fun TripUnplannedTabContent(
     trip: Trip,
     spotMap: Map<String, Spot>,
     onSpotClick: (Spot) -> Unit,
-    onAssignToDay: (String, Int) -> Unit,
+    onAssignToDay: (Spot, Int) -> Unit,
     onAutoFitAll: () -> Unit,
     onAddMoreClick: () -> Unit
 ) {
@@ -947,12 +1203,12 @@ private fun TripUnplannedTabContent(
                         .padding(vertical = 32.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text("No unplanned spots yet", style = MaterialTheme.typography.titleMedium)
+                    Text("No unplanned places", style = MaterialTheme.typography.titleMedium, color = RhymeColors.InkPrimary)
                     Spacer(modifier = Modifier.height(6.dp))
-                    Text("Every spot in this trip is already scheduled into a day!", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)
+                    Text("Every place in this trip is scheduled into a day.", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)
                     Spacer(modifier = Modifier.height(14.dp))
                     OutlinedButton(onClick = onAddMoreClick, shape = RoundedCornerShape(20.dp)) {
-                        Text("+ Add more spots")
+                        Text("+ Search & Add Places")
                     }
                 }
             }
@@ -963,16 +1219,16 @@ private fun TripUnplannedTabContent(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(18.dp))
                         .background(RhymeColors.RhymeBlueSoft)
-                        .clickable(onClick = onAutoFitAll)
+                        .bouncyClickable(onClick = onAutoFitAll)
                         .padding(14.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("✨ Fit unplanned places into days", style = MaterialTheme.typography.titleSmall, color = RhymeColors.RhymeBlueDark)
-                        Text("AI places ${unplannedSpots.size} spot(s) into the closest walkable day", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)
+                        Text("Auto-fit unplanned places into days", style = MaterialTheme.typography.titleSmall, color = RhymeColors.RhymeBlueDark)
+                        Text("Clusters ${unplannedSpots.size} spot(s) into the closest walkable day", style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)
                     }
-                    Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, tint = RhymeColors.RhymeBlue)
+                    Icon(painter = painterResource(R.drawable.ic_optimize_trip), contentDescription = null, tint = RhymeColors.RhymeBlue, modifier = Modifier.size(20.dp))
                 }
             }
 
@@ -983,23 +1239,23 @@ private fun TripUnplannedTabContent(
                         .clip(RoundedCornerShape(16.dp))
                         .background(RhymeColors.SurfaceElevated)
                         .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(16.dp))
-                        .clickable { onSpotClick(spot) }
+                        .bouncyClickable { onSpotClick(spot) }
                         .padding(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    SpotImageThumbnail(spot.imageUrl, spot.category, 12.dp, Modifier.size(54.dp))
+                    SpotImageThumbnail(spot.imageUrl, spot.category, 12.dp, Modifier.size(52.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(spot.name, style = MaterialTheme.typography.titleSmall)
+                        Text(spot.name, style = MaterialTheme.typography.titleSmall, color = RhymeColors.InkPrimary)
                         CategoryBadgePill(spot.category)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        trip.days.take(3).forEach { d ->
+                        trip.days.take(4).forEach { d ->
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(RhymeColors.RhymeBlueSoft)
-                                    .clickable { onAssignToDay(spot.id, d.dayNumber) }
+                                    .bouncyClickable { onAssignToDay(spot, d.dayNumber) }
                                     .padding(horizontal = 8.dp, vertical = 5.dp)
                             ) {
                                 Text("D${d.dayNumber}", style = MaterialTheme.typography.labelSmall, color = RhymeColors.RhymeBlueDark)
@@ -1020,6 +1276,8 @@ private fun TripDayTimelineContent(
     isReorderMode: Boolean,
     selectedReorderIds: List<String>,
     onToggleReorderBanner: () -> Unit,
+    onEditStartTime: () -> Unit,
+    onEditStopDuration: (String, Int) -> Unit,
     onToggleSelectReorder: (String) -> Unit,
     onMoveUpDown: (Int, Int) -> Unit,
     onSpotClick: (Spot) -> Unit,
@@ -1032,23 +1290,21 @@ private fun TripDayTimelineContent(
         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Area Subtitle + Distance
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(day.areaTitle, style = MaterialTheme.typography.titleMedium, color = RhymeColors.InkSecondary)
+                Text(day.areaTitle, style = MaterialTheme.typography.titleMedium, color = RhymeColors.InkSecondary, modifier = Modifier.weight(1f))
                 Text(
-                    String.format(java.util.Locale.US, "%.1fkm • %d spots", distKm, day.stops.size),
+                    String.format(java.util.Locale.US, "%.1f km · %d stops", distKm, day.stops.size),
                     style = MaterialTheme.typography.bodySmall,
                     color = RhymeColors.InkSecondary
                 )
             }
         }
 
-        // Reordering banner (matching TripInvite.mp4 frame 00:12)
         if (isReorderMode) {
             item {
                 Row(
@@ -1060,54 +1316,18 @@ private fun TripDayTimelineContent(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "⇅ Reordering • tap arrows or select items",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = RhymeColors.RhymeBlueDark
-                    )
+                    Text("Reordering · tap arrows or select items", style = MaterialTheme.typography.labelLarge, color = RhymeColors.RhymeBlueDark)
                     Icon(
                         Icons.Rounded.Close,
                         contentDescription = "Exit reorder",
                         tint = RhymeColors.RhymeBlueDark,
-                        modifier = Modifier
-                            .size(18.dp)
-                            .clickable(onClick = onToggleReorderBanner)
+                        modifier = Modifier.size(18.dp).bouncyClickable(onClick = onToggleReorderBanner)
                     )
                 }
             }
         }
 
-        // Lodging Row (matching CreateTrip.mp4 frame 00:36)
-        if (trip.lodgings.isNotEmpty()) {
-            val stay = trip.lodgings.first()
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(RhymeColors.SurfaceElevated)
-                        .border(1.dp, RhymeColors.BorderSubtle, RoundedCornerShape(18.dp))
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Icon(Icons.Rounded.Bed, contentDescription = null, tint = RhymeColors.CatLodgingPurple)
-                        Text(stay.name, style = MaterialTheme.typography.titleSmall)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(RhymeColors.CatLodgingPurpleBg)
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Text("🌙 ${stay.checkOutDay - stay.checkInDay} nights", style = MaterialTheme.typography.labelSmall, color = RhymeColors.CatLodgingPurple)
-                    }
-                }
-            }
-        }
-
-        // Day starts row
+        // Tappable Day Starts Row -> Opens 3D Scrolling Time Wheel!
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1115,14 +1335,18 @@ private fun TripDayTimelineContent(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("Day starts", style = MaterialTheme.typography.titleSmall, color = RhymeColors.InkSecondary)
-                Box(
+                Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(12.dp))
                         .background(RhymeColors.WarmNoteBg)
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                        .bouncyClickable(haptic = true, onClick = onEditStartTime)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    Icon(painter = painterResource(R.drawable.ic_morning_sun), contentDescription = null, tint = RhymeColors.WarmNoteAccent, modifier = Modifier.size(14.dp))
                     Text(
-                        text = "🌅 ${SmartLocationParser.formatMinutesFromMidnight(day.startHour * 60 + day.startMinute)}",
+                        text = SmartLocationParser.formatMinutesFromMidnight(day.startHour * 60 + day.startMinute),
                         style = MaterialTheme.typography.labelMedium,
                         color = RhymeColors.WarmNoteAccent
                     )
@@ -1130,7 +1354,6 @@ private fun TripDayTimelineContent(
             }
         }
 
-        // Timeline Stops (matching CreateTrip.mp4 frame 00:36-00:38)
         itemsIndexed(day.stops, key = { _, st -> st.spotId }) { index, stop ->
             val spot = spotMap[stop.spotId] ?: return@itemsIndexed
             val isSelectedReorder = spot.id in selectedReorderIds
@@ -1141,16 +1364,12 @@ private fun TripDayTimelineContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // Left Time or Step Number
                     if (isReorderMode) {
                         Box(
-                            modifier = Modifier
-                                .size(26.dp)
-                                .clip(CircleShape)
-                                .background(RhymeColors.SurfaceMuted),
+                            modifier = Modifier.size(26.dp).clip(CircleShape).background(RhymeColors.SurfaceMuted),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("${index + 1}", style = MaterialTheme.typography.labelSmall)
+                            Text("${index + 1}", style = MaterialTheme.typography.labelSmall, color = RhymeColors.InkPrimary)
                         }
                     } else {
                         Text(
@@ -1161,47 +1380,45 @@ private fun TripDayTimelineContent(
                         )
                     }
 
-                    // Spot Card
                     Row(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(18.dp))
-                            .background(Color.White)
+                            .background(RhymeColors.SurfaceWhite)
                             .border(
                                 width = if (isSelectedReorder) 2.dp else 1.dp,
                                 color = if (isSelectedReorder) RhymeColors.RhymeBlue else RhymeColors.BorderSubtle,
                                 shape = RoundedCornerShape(18.dp)
                             )
-                            .clickable {
+                            .bouncyClickable {
                                 if (isReorderMode) onToggleSelectReorder(spot.id) else onSpotClick(spot)
                             }
                             .padding(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        SpotImageThumbnail(
-                            imageUrl = spot.imageUrl,
-                            category = spot.category,
-                            cornerRadius = 12.dp,
-                            modifier = Modifier.size(56.dp)
-                        )
+                        SpotImageThumbnail(spot.imageUrl, spot.category, 12.dp, Modifier.size(54.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(spot.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(spot.name, style = MaterialTheme.typography.titleSmall, color = RhymeColors.InkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Spacer(modifier = Modifier.height(4.dp))
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Box(
+                                Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(RhymeColors.RhymeBlueSoft)
-                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                        .bouncyClickable(haptic = true) { onEditStopDuration(spot.id, stop.durationMinutes) }
+                                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
+                                    Icon(painter = painterResource(R.drawable.ic_clock), contentDescription = null, tint = RhymeColors.RhymeBlueDark, modifier = Modifier.size(11.dp))
                                     val hrs = stop.durationMinutes / 60
                                     val mins = stop.durationMinutes % 60
                                     val durLabel = if (hrs > 0 && mins > 0) "${hrs}h ${mins}m" else if (hrs > 0) "${hrs}h" else "${mins}m"
-                                    Text("🕒 $durLabel", style = MaterialTheme.typography.labelSmall, color = RhymeColors.RhymeBlueDark)
+                                    Text(durLabel, style = MaterialTheme.typography.labelSmall, color = RhymeColors.RhymeBlueDark)
                                 }
                                 CategoryBadgePill(spot.category)
                             }
@@ -1209,26 +1426,14 @@ private fun TripDayTimelineContent(
 
                         if (isReorderMode) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Icon(
-                                    Icons.Rounded.KeyboardArrowUp,
-                                    contentDescription = "Move Up",
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .clickable { onMoveUpDown(index, -1) }
-                                )
+                                Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Up", tint = RhymeColors.InkPrimary, modifier = Modifier.size(22.dp).clickable { onMoveUpDown(index, -1) })
                                 Icon(
                                     imageVector = if (isSelectedReorder) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
                                     contentDescription = "Select",
                                     tint = if (isSelectedReorder) RhymeColors.RhymeBlue else RhymeColors.BorderSubtle,
                                     modifier = Modifier.size(20.dp)
                                 )
-                                Icon(
-                                    Icons.Rounded.KeyboardArrowDown,
-                                    contentDescription = "Move Down",
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .clickable { onMoveUpDown(index, 1) }
-                                )
+                                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Down", tint = RhymeColors.InkPrimary, modifier = Modifier.size(22.dp).clickable { onMoveUpDown(index, 1) })
                             }
                         } else {
                             Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = RhymeColors.InkTertiary)
@@ -1236,7 +1441,6 @@ private fun TripDayTimelineContent(
                     }
                 }
 
-                // Travel Leg Connector to Next Stop (matching CreateTrip.mp4 frame 00:36: "🚶 10m · 800m" + blue arrow circle)
                 if (!isReorderMode && index < day.stops.lastIndex && stop.travelMetersToNext > 0) {
                     val nextSpot = spotMap[day.stops[index + 1].spotId]
                     Row(
@@ -1262,15 +1466,9 @@ private fun TripDayTimelineContent(
                             }
                             Icon(painter = painterResource(iconRes), contentDescription = null, tint = Color.Unspecified, modifier = Modifier.size(14.dp))
                             val distDisplay = if (stop.travelMetersToNext >= 1000) {
-                                String.format(java.util.Locale.US, "%.1fkm", stop.travelMetersToNext / 1000.0)
-                            } else {
-                                "${stop.travelMetersToNext}m"
-                            }
-                            Text(
-                                text = "${stop.travelMinutesToNext}m · $distDisplay",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = RhymeColors.InkSecondary
-                            )
+                                String.format(java.util.Locale.US, "%.1f km", stop.travelMetersToNext / 1000.0)
+                            } else "${stop.travelMetersToNext} m"
+                            Text("${stop.travelMinutesToNext}m · $distDisplay", style = MaterialTheme.typography.labelMedium, color = RhymeColors.InkSecondary)
                         }
 
                         if (nextSpot != null) {
@@ -1279,7 +1477,7 @@ private fun TripDayTimelineContent(
                                     .size(32.dp)
                                     .clip(CircleShape)
                                     .background(RhymeColors.RhymeBlue)
-                                    .clickable {
+                                    .bouncyClickable {
                                         val uri = Uri.parse("https://www.google.com/maps/dir/?api=1&origin=${spot.lat},${spot.lng}&destination=${nextSpot.lat},${nextSpot.lng}&travelmode=walking")
                                         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
                                     },
@@ -1301,7 +1499,7 @@ private fun TripDayTimelineContent(
                     .fillMaxWidth()
                     .padding(top = 6.dp)
             ) {
-                Text("+ Add More Spots")
+                Text("+ Search & Add Places to Day ${day.dayNumber}")
             }
         }
     }

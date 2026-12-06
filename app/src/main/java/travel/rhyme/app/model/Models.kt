@@ -5,6 +5,45 @@ import androidx.compose.ui.graphics.Color
 import kotlinx.serialization.Serializable
 import travel.rhyme.app.R
 import travel.rhyme.app.ui.theme.RhymeColors
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import java.util.Locale
+
+@Serializable
+enum class RelaxThemePreset(
+    val displayName: String,
+    val subtitle: String,
+    val isDark: Boolean,
+    val previewPrimaryHex: Long,
+    val previewBgHex: Long,
+    val previewCardHex: Long
+) {
+    RELAX_SKY("Relax Sky", "Signature sky blue & warm cream", false, 0xFF00A3FF, 0xFFF7F8FA, 0xFFFFFFFF),
+    MIDNIGHT_OLED("Midnight Dark", "Sleek obsidian & luminous cyan", true, 0xFF38BDF8, 0xFF0B0F17, 0xFF151C28),
+    AMALFI_SUN("Amalfi Terracotta", "Warm Mediterranean linen & coral", false, 0xFFE05A47, 0xFFFCF7F2, 0xFFFFFFFF),
+    KYOTO_MATCHA("Kyoto Matcha", "Calm botanical sage & mist paper", false, 0xFF2A855E, 0xFFF3F8F5, 0xFFFFFFFF),
+    SANTORINI_COBALT("Santorini Cobalt", "Crisp Aegean white & royal blue", false, 0xFF2563EB, 0xFFF4F7FF, 0xFFFFFFFF),
+    TOKYO_TWILIGHT("Tokyo Sunset", "Deep plum dusk & neon rose", true, 0xFFFB7185, 0xFF13111C, 0xFF1E1B2E),
+    NORDIC_SLATE("Nordic Minimal", "Clean architectural snow & slate", false, 0xFF334155, 0xFFF8FAFC, 0xFFFFFFFF)
+}
+
+@Serializable
+enum class MapTileStyle(val label: String, val subtitle: String) {
+    VOYAGER_HD("Voyager HD", "Crisp Apple-Maps style pastel street map"),
+    POSITRON_LIGHT("Minimal Light", "Clean architectural silver street map"),
+    DARK_MATTER("Night Dark", "High-contrast dark mode world map"),
+    TERRAIN_TOPO("Topographic", "Elevation contours, peaks & trails")
+}
+
+@Serializable
+enum class CountdownWidgetStyle(val label: String) {
+    DUAL_HORIZON("Dual Horizon"),
+    BOARDING_PASS("Boarding Pass"),
+    MINIMAL_DIAL("Ring Dial")
+}
 
 @Serializable
 enum class SpotCategory(
@@ -57,11 +96,14 @@ enum class SpotCategory(
 enum class SourceType(val displayName: String) {
     TIKTOK("TikTok"),
     INSTAGRAM("Instagram"),
-    GOOGLE_MAPS("Google Maps List"),
+    YOUTUBE("YouTube"),
+    MASTODON("Social Feed"),
+    GOOGLE_MAPS("Google Maps"),
     NOTES("Notes"),
-    SCREENSHOT("Screenshots"),
-    EXPLORE("Explore"),
+    SCREENSHOT("Screenshot OCR"),
+    EXPLORE("Videos"),
     WEB("Web Link"),
+    SHARE_CODE("Shared Code"),
     MANUAL("Added by You")
 }
 
@@ -74,14 +116,14 @@ data class Spot(
     val city: String,
     val country: String,
     val countryCode: String,
-    val flag: String,
+    val flag: String = "",
     val lat: Double,
     val lng: Double,
     val category: SpotCategory,
     val rating: Double = 4.7,
-    val reviewCountText: String = "1.8k",
+    val reviewCountText: String = "Verified",
     val imageUrl: String = "",
-    val sourceType: SourceType = SourceType.EXPLORE,
+    val sourceType: SourceType = SourceType.MANUAL,
     val sourceTitle: String = "",
     val sourceUrl: String = "",
     val defaultDurationMinutes: Int = 90,
@@ -89,7 +131,7 @@ data class Spot(
     val hoursText: String = "Open daily · 9:00 AM – 8:00 PM",
     val listIds: List<String> = emptyList(),
     val isUnsorted: Boolean = false,
-    val createdAt: Long = 1733480000000L
+    val createdAt: Long = System.currentTimeMillis()
 )
 
 @Serializable
@@ -110,7 +152,7 @@ data class SpotList(
     val folderId: String? = null,
     val collaborators: List<Collaborator> = emptyList(),
     val shareCode: String = "",
-    val createdAt: Long = 1733480000000L
+    val createdAt: Long = System.currentTimeMillis()
 )
 
 @Serializable
@@ -130,9 +172,9 @@ enum class TransportMode(val label: String) {
 @Serializable
 enum class LodgingType(val label: String) {
     HOTEL("Hotel"),
-    AIRBNB("Airbnb / Rental"),
+    AIRBNB("Rental / Stay"),
     FRIENDS("Staying with Friends"),
-    NONE("Skip for now")
+    NONE("Decide Later")
 }
 
 @Serializable
@@ -142,10 +184,10 @@ data class TripLodging(
     val type: LodgingType,
     val city: String,
     val rating: Double = 4.8,
-    val reviewCount: Int = 812,
+    val reviewCount: Int = 240,
     val imageUrl: String = "",
-    val lat: Double = 41.9009,
-    val lng: Double = 12.4942,
+    val lat: Double = 0.0,
+    val lng: Double = 0.0,
     val checkInDay: Int = 1,
     val checkOutDay: Int = 3,
     val checkInTime: String = "3:00 PM"
@@ -172,53 +214,150 @@ data class TripDay(
 )
 
 @Serializable
+data class TripChecklistItem(
+    val id: String,
+    val text: String,
+    val isChecked: Boolean = false
+)
+
+enum class TripPhase {
+    UPCOMING,
+    ON_TRIP,
+    COMPLETED,
+    FLEXIBLE
+}
+
+data class TripCountdownStatus(
+    val phase: TripPhase,
+    val daysUntilDeparture: Long,
+    val daysUntilGoingHome: Long,
+    val currentTripDay: Int,
+    val totalTripDays: Int,
+    val progressFraction: Float,
+    val startFormatted: String,
+    val endFormatted: String
+)
+
+@Serializable
 data class Trip(
     val id: String,
     val title: String,
     val destination: String,
     val country: String,
     val countryCode: String,
-    val flag: String,
+    val flag: String = "",
+    val centerLat: Double = 0.0,
+    val centerLng: Double = 0.0,
     val coverUrl: String = "",
-    val dateRangeText: String = "Jun 1 - Jun 3",
+    val dateRangeText: String = "",
+    val startDateIso: String = "",
+    val endDateIso: String = "",
     val isFlexibleDates: Boolean = false,
     val days: List<TripDay> = emptyList(),
     val unplannedSpotIds: List<String> = emptyList(),
     val lodgings: List<TripLodging> = emptyList(),
+    val checklist: List<TripChecklistItem> = emptyList(),
     val collaborators: List<Collaborator> = emptyList(),
-    val inviteCode: String = "23fs45",
+    val inviteCode: String = "",
     val interests: List<String> = emptyList(),
     val tripNotes: String = "",
     val preferredTransport: TransportMode = TransportMode.WALKING,
-    val createdAt: Long = 1733480000000L
+    val createdAt: Long = System.currentTimeMillis()
 ) {
     val totalSpotCount: Int
         get() = days.sumOf { it.stops.size } + unplannedSpotIds.size
+
+    fun computeCountdown(today: LocalDate = LocalDate.now()): TripCountdownStatus {
+        val start = runCatching { if (startDateIso.isNotBlank()) LocalDate.parse(startDateIso) else null }.getOrNull()
+        val end = runCatching { if (endDateIso.isNotBlank()) LocalDate.parse(endDateIso) else null }.getOrNull()
+        val fmt = DateTimeFormatter.ofPattern("MMM d", Locale.US)
+
+        if (start == null || end == null || isFlexibleDates) {
+            val total = days.size.coerceAtLeast(1)
+            return TripCountdownStatus(
+                phase = TripPhase.FLEXIBLE,
+                daysUntilDeparture = 0L,
+                daysUntilGoingHome = total.toLong(),
+                currentTripDay = 1,
+                totalTripDays = total,
+                progressFraction = 0f,
+                startFormatted = dateRangeText.ifBlank { "$total Days" },
+                endFormatted = "Flexible"
+            )
+        }
+
+        val totalDays = (ChronoUnit.DAYS.between(start, end).toInt() + 1).coerceAtLeast(1)
+        return when {
+            today.isBefore(start) -> {
+                val untilStart = ChronoUnit.DAYS.between(today, start)
+                val untilHome = ChronoUnit.DAYS.between(today, end)
+                TripCountdownStatus(
+                    phase = TripPhase.UPCOMING,
+                    daysUntilDeparture = untilStart,
+                    daysUntilGoingHome = untilHome,
+                    currentTripDay = 0,
+                    totalTripDays = totalDays,
+                    progressFraction = (1f - (untilStart.toFloat() / 30f).coerceIn(0f, 1f)).coerceIn(0.06f, 0.95f),
+                    startFormatted = start.format(fmt),
+                    endFormatted = end.format(fmt)
+                )
+            }
+            !today.isAfter(end) -> {
+                val dayIndex = ChronoUnit.DAYS.between(start, today).toInt() + 1
+                val untilHome = ChronoUnit.DAYS.between(today, end)
+                TripCountdownStatus(
+                    phase = TripPhase.ON_TRIP,
+                    daysUntilDeparture = 0L,
+                    daysUntilGoingHome = untilHome,
+                    currentTripDay = dayIndex,
+                    totalTripDays = totalDays,
+                    progressFraction = (dayIndex.toFloat() / totalDays.toFloat()).coerceIn(0.05f, 1f),
+                    startFormatted = start.format(fmt),
+                    endFormatted = end.format(fmt)
+                )
+            }
+            else -> {
+                TripCountdownStatus(
+                    phase = TripPhase.COMPLETED,
+                    daysUntilDeparture = 0L,
+                    daysUntilGoingHome = 0L,
+                    currentTripDay = totalDays,
+                    totalTripDays = totalDays,
+                    progressFraction = 1f,
+                    startFormatted = start.format(fmt),
+                    endFormatted = end.format(fmt)
+                )
+            }
+        }
+    }
 }
 
 @Serializable
 data class ExploreReel(
     val id: String,
     val creatorHandle: String,
-    val creatorRole: String = "Travel creator",
+    val creatorRole: String = "Creator",
     val caption: String,
     val country: String,
+    val countryCode: String = "",
     val city: String,
-    val flag: String,
-    val filterCategory: String,
+    val filterCategory: String = "Travel",
     val coverUrl: String,
+    val videoStreamUrl: String = "",
+    val originalPostUrl: String = "",
+    val sourcePlatform: String = "Social",
     val accentHex: Long = 0xFF00A3FF,
-    val viewsText: String,
-    val likesCount: Int,
+    val viewsText: String = "Live",
+    val likesCount: Int = 0,
     val isLiked: Boolean = false,
     val isBookmarked: Boolean = false,
-    val spotIds: List<String>
+    val spotIds: List<String> = emptyList()
 )
 
 @Serializable
 enum class FlightStatus(val label: String) {
     ON_TIME("Departs On Time"),
-    IN_AIR("In the air"),
+    IN_AIR("In the Air"),
     LANDED("Landed"),
     DELAYED("Delayed")
 }
@@ -277,37 +416,57 @@ data class AutoSortProposal(
 )
 
 @Serializable
+data class ShareableTripBundle(
+    val version: Int = 1,
+    val sharedBy: String,
+    val trip: Trip,
+    val spots: List<Spot>
+)
+
+@Serializable
+data class ShareableListBundle(
+    val version: Int = 1,
+    val sharedBy: String,
+    val list: SpotList,
+    val spots: List<Spot>
+)
+
+@Serializable
 data class UserProfile(
-    val displayName: String = "Alex Rivera",
-    val handle: String = "@alexroams",
-    val bio: String = "Collecting espresso bars, scenic viewpoints & hidden ramen alleys.",
-    val memberSince: String = "2025",
-    val visitedCountryCodes: List<String> = listOf("IT", "JP", "FR", "ES", "ID", "US", "GB", "NL", "TH", "PT"),
-    val aiMemories: List<String> = listOf(
-        "Gluten-free friendly dinner options",
-        "Slow mornings · start around 9:00 AM",
-        "Walkable neighborhoods over long transit",
-        "Specialty coffee stop every morning"
-    ),
+    val displayName: String = "",
+    val handle: String = "",
+    val bio: String = "",
+    val homeCity: String = "",
+    val joinedAtEpochMillis: Long = 0L,
+    val visitedCountryCodes: List<String> = emptyList(),
+    val aiMemories: List<String> = emptyList(),
+    val themePreset: RelaxThemePreset = RelaxThemePreset.RELAX_SKY,
+    val mapStyle: MapTileStyle = MapTileStyle.VOYAGER_HD,
+    val countdownWidgetStyle: CountdownWidgetStyle = CountdownWidgetStyle.DUAL_HORIZON,
     val saveStraightToUnsorted: Boolean = false,
     val useMetricUnits: Boolean = true,
     val useCelsius: Boolean = true,
     val isProMember: Boolean = true,
-    val selectedIconVariant: String = "Default White",
     val isLoggedIn: Boolean = false,
     val hasCompletedOnboarding: Boolean = false
-)
+) {
+    fun formattedJoinDate(): String {
+        val millis = if (joinedAtEpochMillis > 0L) joinedAtEpochMillis else System.currentTimeMillis()
+        val date = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalDate()
+        return date.format(DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US))
+    }
+}
 
 @Serializable
 data class PersistedAppState(
-    val spots: List<Spot>,
-    val lists: List<SpotList>,
-    val folders: List<SpotFolder>,
-    val trips: List<Trip>,
-    val reels: List<ExploreReel>,
-    val flights: List<TrackedFlight>,
-    val importHistory: List<ImportHistoryEntry>,
-    val profile: UserProfile
+    val spots: List<Spot> = emptyList(),
+    val lists: List<SpotList> = emptyList(),
+    val folders: List<SpotFolder> = emptyList(),
+    val trips: List<Trip> = emptyList(),
+    val reels: List<ExploreReel> = emptyList(),
+    val flights: List<TrackedFlight> = emptyList(),
+    val importHistory: List<ImportHistoryEntry> = emptyList(),
+    val profile: UserProfile = UserProfile()
 )
 
 enum class AppMainTab {
