@@ -39,6 +39,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import travel.rhyme.app.R
 import travel.rhyme.app.data.BundledGeoData
 import travel.rhyme.app.data.SmartLocationParser

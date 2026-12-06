@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.Locale
 import travel.rhyme.app.R
 import travel.rhyme.app.data.DestinationIntel
 import travel.rhyme.app.data.SmartLocationParser
