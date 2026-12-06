@@ -1,6 +1,6 @@
-# Relax — Personal Travel & Itinerary Companion
+# Relax — Personal Travel & Itinerary Companion (Android & Windows)
 
-**Relax** is a sleek, tactile, privacy-first travel planner and itinerary companion—combining interactive vector maps, fluid sheet navigation, custom typography, bouncy physics, worldwide place discovery, a personal media vault, and smart day-by-day route planning.
+**Relax** is a sleek, tactile, privacy-first travel planner and itinerary companion available natively on **Android** and **Windows 10/11**—combining interactive 60fps vector maps, fluid navigation, worldwide place discovery, a personal media vault, and smart day-by-day route planning.
 
 > [!NOTE]
 > **Disclaimer & Inspiration**: **Relax** is an independent project that draws design and workflow inspiration from the popular **Rhyme** travel and itinerary planner app by **Logos Studio Inc.** (Logo Studios). Relax is **not** affiliated, associated, authorized, endorsed by, sponsored by, or in any way officially connected with **Rhyme**, **Logos Studio Inc.**, or any of its subsidiaries or affiliates.
@@ -9,8 +9,8 @@
 
 - **Flexible Sign-In & Private Workspace**:
   - Sign in or sign up with your **Google Account**, verify with an **Email 6-digit code**, or use a quick local profile—with one-tap `.json` full-profile backup export and restore anytime from your **Passport** tab.
-- **Instant Trip & List Share Codes**:
-  - Share complete multi-day itineraries (**`RLXT-...`**) and curated spot lists (**`RLXL-...`**) or `relax://join?code=...` links directly between devices—including notes, schedules, and exact GPS pins—with no account required.
+- **Instant Cross-Platform Trip & List Share Codes (`Android ↔ Windows`)**:
+  - Share complete multi-day itineraries (**`RLXT-...`**) and curated spot lists (**`RLXL-...`**) directly between Android phones and Windows PCs—including notes, schedules, budgets, and exact GPS pins—with no cloud lock-in.
 - **Every City, Town, Village & Venue on Earth**:
   - Search thousands of offline world cities and airports alongside live global discovery for cafés, restaurants, hotels, neighborhoods, islands, and landmarks—or long-press anywhere on the map to drop a pin.
 - **Smart Link, Note & Screenshot Importing**:
@@ -30,11 +30,18 @@
 
 ## Download & Install
 
-1. Go to the [**Releases**](../../releases/latest) section of this repository and review the latest **Release Notes**.
-2. Under **Assets**, tap the `.apk` file (for example, `Relax-Android-release.apk`) to download it to your Android phone or tablet (Android 8.0+).
-3. Open the downloaded `.apk` file from your notification shade or your **Downloads / Files** app.
-4. If prompted by Android, enable **Allow from this source** (Install unknown apps) for your browser or file manager, then tap **Install**.
-5. Launch **Relax**, pick your favorite theme, and start planning your trips!
+### For Android (Phone & Tablet — Android 8.0+)
+1. Open the [**Releases**](../../releases/latest) section of this repository and check the latest **Release Notes**.
+2. Under **Assets**, tap **`Relax-Android-release.apk`** to download it to your device.
+3. Open the downloaded `.apk` file from your notifications or your **Downloads / Files** app.
+4. If prompted by Android, enable **Allow from this source** (Install unknown apps), then tap **Install**.
+5. Launch **Relax**, pick your favorite theme, and start planning!
+
+### For Windows (PC & Laptop — Windows 10 / 11)
+1. Open the [**Releases**](../../releases/latest) section of this repository.
+2. Under **Assets**, click **`Relax-Windows-release.exe`** to download the standalone portable desktop app.
+3. Double-click **`Relax-Windows-release.exe`** to launch **Relax** right away (if Windows SmartScreen shows a prompt for new unsigned apps, click **More info → Run anyway**).
+4. Plan trips on the big screen and transfer itineraries seamlessly between your PC and Android phone anytime using **`RLXT-` Share Codes** or **`.json` Backups**!
 
 > [!TIP]
 > **Updating Relax**: When a new version is posted in **Releases**, simply download and install the latest `.apk` over your existing app—all of your trips, saved spots, vault media, and passport stamps stay right where you left them.

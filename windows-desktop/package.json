@@ -1,0 +1,41 @@
+{
+  "name": "relax-desktop",
+  "productName": "Relax",
+  "version": "2.2.0",
+  "description": "Relax — Personal Travel & Itinerary Companion for Windows",
+  "main": "main.js",
+  "author": "Relax Team",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win portable --x64"
+  },
+  "build": {
+    "appId": "travel.relax.desktop",
+    "productName": "Relax",
+    "asar": true,
+    "files": [
+      "main.js",
+      "preload.js",
+      "renderer/**/*",
+      "assets/**/*"
+    ],
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "portable": {
+      "artifactName": "Relax-Windows-release.exe"
+    }
+  },
+  "devDependencies": {
+    "electron": "^33.3.1",
+    "electron-builder": "^25.1.8"
+  }
+}
