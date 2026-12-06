@@ -2,6 +2,9 @@
 
 **Relax** is a sleek, tactile, personal travel companion for Android built in **Kotlin** and **Jetpack Compose**—combining iOS-inspired map-and-sheet architecture, original custom typography (`RethinkSans`, `InstrumentSans`, `Caveat`, `Signature`), 91 custom vector icons, bouncy spring physics, worldwide place search, live social travel videos, and smart route planning.
 
+> [!NOTE]
+> **Disclaimer & Inspiration**: **Relax** is an independent project that draws design and workflow inspiration from the popular **Rhyme** travel and itinerary planner app by **Logos Studio Inc.** (Logo Studios). Relax is **not** affiliated, associated, authorized, endorsed by, sponsored by, or in any way officially connected with **Rhyme**, **Logos Studio Inc.**, or any of its subsidiaries or affiliates.
+
 ## Key Features
 
 - **Personal Workspace & Real Join Date (`SimpleLoginScreen.kt`, `PassportProfileScreen.kt`)**:
@@ -38,3 +41,9 @@
 ```
 
 The signed installable APK is written to `app/build/outputs/apk/release/app-release.apk`.
+
+## Disclaimer & Trademarks
+
+**Relax** is an independent, community-built Android application inspired by the design philosophy and travel-planning experience of the **Rhyme** travel and itinerary planner application developed by **Logos Studio Inc.** (Logo Studios).
+
+This project is **not** affiliated with, associated with, authorized by, endorsed by, sponsored by, or in any way officially connected with **Rhyme**, **Logos Studio Inc.** (Logo Studios), or any of their respective subsidiaries or affiliates. All product names, logos, brands, trademarks, and registered trademarks mentioned in this repository are the property of their respective owners and are used strictly for identification and attribution of inspiration, without implying any endorsement or partnership.
