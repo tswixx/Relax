@@ -128,7 +128,6 @@ object WorldPlacesService {
         // Find options that are still using a generic country banner (not yet a unique city/town banner)
                 val needingUnique = options.take(12).filter { opt ->
             val key = "${opt.city.substringBefore(" (").trim().lowercase(Locale.US)}|${opt.countryCode.uppercase(Locale.US)}"
-            key !in geoData.cityBanners &&
                 !liveBannerCache.containsKey(key) &&
                 (opt.coverUrl.isBlank() || opt.coverUrl in countryUrls)
         }
