@@ -42,8 +42,11 @@ import travel.rhyme.app.data.BundledGeoData
 import travel.rhyme.app.data.SmartLocationParser
 import travel.rhyme.app.model.*
 import travel.rhyme.app.ui.components.*
+import travel.rhyme.app.ui.theme.LauncherIconManager
 import travel.rhyme.app.ui.theme.RhymeColors
 import travel.rhyme.app.ui.theme.SignatureFamily
+import travel.rhyme.app.widget.RelaxCountdownWidgetReceiver
+import android.app.Activity
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -68,6 +71,7 @@ fun PassportProfileScreen(
     onSelectTheme: (RelaxThemePreset) -> Unit,
     onSelectMapStyle: (MapTileStyle) -> Unit,
     onCycleWidgetStyle: () -> Unit,
+    onSelectWidgetStyle: (CountdownWidgetStyle) -> Unit = {},
     onAddFlight: (TrackedFlight) -> Unit,
     onRemoveFlight: (String) -> Unit,
     onAddAiMemory: (String) -> Unit,
@@ -432,7 +436,7 @@ fun PassportProfileScreen(
                     ) {
                         Text("App Themes & Icon", style = MaterialTheme.typography.titleLarge, color = RhymeColors.InkPrimary)
                         Text(
-                            "Personalize Relax with 7 light and OLED dark palettes. Selecting a theme refreshes your Home Screen / Apps Drawer icon to match.",
+                            "Personalize Relax with 7 light and OLED dark palettes. Your Apps Drawer icon refreshes automatically when returning to your Home Screen, or tap below to apply & pin right away.",
                             style = MaterialTheme.typography.bodySmall,
                             color = RhymeColors.InkSecondary
                         )
@@ -476,6 +480,40 @@ fun PassportProfileScreen(
                                 }
                             }
                         }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val pinned = LauncherIconManager.requestPinThemedShortcut(context, profile.themePreset)
+                                    if (!pinned) {
+                                        onShowToast("Pinned shortcuts not supported by your launcher")
+                                    }
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Pin Themed Icon", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Button(
+                                onClick = {
+                                    val act = context as? Activity
+                                    if (act != null) {
+                                        onShowToast("Refreshing Apps Drawer icon to ${profile.themePreset.displayName}...")
+                                        LauncherIconManager.applyIconAndGoHome(act, profile.themePreset)
+                                    } else {
+                                        LauncherIconManager.syncLauncherIcon(context, profile.themePreset, forceLauncherCacheFlush = true)
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = RhymeColors.RhymeBlue),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Apply to Drawer", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
                     }
                 }
 
@@ -504,10 +542,25 @@ fun PassportProfileScreen(
 
                         Text("Trip & Going-Home Countdown Widgets", style = MaterialTheme.typography.titleMedium, color = RhymeColors.InkPrimary)
                         Text(
-                            "Counts down both days until departure AND days until going home. Also available as a real Android Home Screen Widget (long-press your launcher home screen → Widgets → Relax).",
+                            "Choose your preferred widget style below. Both existing and newly added Android Home Screen widgets adopt your selected style & theme automatically.",
                             style = MaterialTheme.typography.bodySmall,
                             color = RhymeColors.InkSecondary
                         )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CountdownWidgetStyle.entries.forEach { wStyle ->
+                                val selected = profile.countdownWidgetStyle == wStyle
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { onSelectWidgetStyle(wStyle) },
+                                    label = { Text(wStyle.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
 
                         val previewTrip = trips.firstOrNull() ?: Trip(
                             id = "preview",
@@ -523,6 +576,24 @@ fun PassportProfileScreen(
                             style = profile.countdownWidgetStyle,
                             onCycleStyle = onCycleWidgetStyle,
                             onOpenTrip = onCycleWidgetStyle
+                        )
+
+                        RhymePrimaryPillButton(
+                            text = "Add ${profile.countdownWidgetStyle.label} Widget to Home Screen",
+                            backgroundColor = RhymeColors.RhymeBlue,
+                            onClick = {
+                                RelaxCountdownWidgetReceiver.syncTripsToWidget(
+                                    context = context,
+                                    trips = trips,
+                                    themePreset = profile.themePreset,
+                                    widgetStyle = profile.countdownWidgetStyle
+                                )
+                                val ok = RelaxCountdownWidgetReceiver.requestPinHomeScreenWidget(context)
+                                if (!ok) {
+                                    onShowToast("Style synced! Long-press your Home Screen → Widgets → Relax")
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }

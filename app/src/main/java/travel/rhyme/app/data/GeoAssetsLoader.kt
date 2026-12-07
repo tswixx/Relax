@@ -82,8 +82,21 @@ data class BundledGeoData(
     val airlines: List<AirlineAsset> = emptyList(),
     val worldCities: List<WorldCityAsset> = emptyList(),
     val countryPolygons: List<CountryGeoPolygon> = emptyList(),
-    val countryPhotos: Map<String, CountryPhotoAsset> = emptyMap()
-)
+    val countryPhotos: Map<String, CountryPhotoAsset> = emptyMap(),
+    val cityBanners: Map<String, String> = emptyMap()
+) {
+    fun resolvePlaceBanner(cityOrPlace: String, countryCode: String): String {
+        val cleanCity = cityOrPlace.substringBefore(" (").substringBefore(",").trim().lowercase(Locale.US)
+        val cc = countryCode.trim().uppercase(Locale.US)
+        if (cleanCity.isNotBlank()) {
+            cityBanners["$cleanCity|$cc"]?.takeIf { it.isNotBlank() }?.let { return it }
+            cityBanners.entries.firstOrNull { (k, _) ->
+                k.startsWith("$cleanCity|")
+            }?.value?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        return countryPhotos[cc]?.url.orEmpty()
+    }
+}
 
 object GeoAssetsLoader {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -136,6 +149,12 @@ object GeoAssetsLoader {
         val photos = runCatching {
             context.assets.open("country_photos.json").bufferedReader().use {
                 json.decodeFromString<Map<String, CountryPhotoAsset>>(it.readText())
+            }
+        }.getOrDefault(emptyMap())
+
+        val cityBanners = runCatching {
+            context.assets.open("city_banners.json").bufferedReader().use {
+                json.decodeFromString<Map<String, String>>(it.readText())
             }
         }.getOrDefault(emptyMap())
 
@@ -220,7 +239,8 @@ object GeoAssetsLoader {
             airlines = airlines,
             worldCities = worldCities,
             countryPolygons = polygons,
-            countryPhotos = photos
+            countryPhotos = photos,
+            cityBanners = cityBanners
         ).also { cached = it }
     }
 

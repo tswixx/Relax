@@ -36,10 +36,160 @@ object WorldPlacesService {
 
     private const val USER_AGENT = "RelaxTravelAndroid/2.0 (https://relax.travel)"
 
+    private val liveBannerCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /**
+     * Resolves a unique, high-resolution banner specifically for [cityOrTown] (never sticking all
+     * cities/towns in one country to the same country banner):
+     * 1. Instant offline lookup in bundled 250+ `city_banners.json`
+     * 2. Live Wikipedia PageImages batch/title lookup (`960px` thumbnail, filtering out flags/maps/coats-of-arms)
+     * 3. Live Wikipedia GeoSearch nearest photographed landmark within 12 km of (`lat`, `lng`)
+     * 4. Country photo fallback only if the remote town has zero public photography
+     */
+    suspend fun resolveUniquePlaceBanner(
+        cityOrTown: String,
+        country: String,
+        countryCode: String,
+        lat: Double,
+        lng: Double,
+        geoData: BundledGeoData
+    ): String = withContext(Dispatchers.IO) {
+        val cleanCity = cityOrTown.substringBefore(" (").substringBefore(",").trim()
+        val cc = countryCode.trim().uppercase(Locale.US)
+        val cacheKey = "${cleanCity.lowercase(Locale.US)}|$cc"
+
+        geoData.cityBanners[cacheKey]?.takeIf { it.isNotBlank() }?.let { return@withContext it }
+        liveBannerCache[cacheKey]?.takeIf { it.isNotBlank() }?.let { return@withContext it }
+
+        fun isUsableBannerUrl(u: String): Boolean {
+            if (u.isBlank()) return false
+            val low = u.lowercase(Locale.US)
+            return listOf("flag", "coat_of_arms", "seal", "locator", "location_map", ".svg", "logo", "emblem")
+                .none { low.contains(it) }
+        }
+
+        // 1. Try Wikipedia PageImages for "<City>, <Country>" and "<City>"
+        val candidateTitles = buildList {
+            if (country.isNotBlank()) add("$cleanCity, $country")
+            add(cleanCity)
+        }.distinct()
+
+        for (title in candidateTitles) {
+            runCatching {
+                val encoded = URLEncoder.encode(title, "UTF-8")
+                val url = "https://en.wikipedia.org/w/api.php?action=query&redirects=1&prop=pageimages&piprop=thumbnail&pithumbsize=960&format=json&titles=$encoded"
+                val req = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val pages = json.parseToJsonElement(resp.body?.string().orEmpty())
+                            .jsonObject["query"]?.jsonObject?.get("pages")?.jsonObject
+                        val thumb = pages?.values?.firstOrNull()
+                            ?.jsonObject?.get("thumbnail")?.jsonObject?.get("source")?.jsonPrimitive?.content.orEmpty()
+                        if (isUsableBannerUrl(thumb)) {
+                            liveBannerCache[cacheKey] = thumb
+                            return@withContext thumb
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Try Wikipedia GeoSearch around exact town/village coordinates
+        if (lat != 0.0 || lng != 0.0) {
+            runCatching {
+                val url = "https://en.wikipedia.org/w/api.php?action=query&generator=geosearch&ggscoord=$lat|$lng&ggsradius=10000&ggslimit=6&prop=pageimages&piprop=thumbnail&pithumbsize=960&format=json"
+                val req = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val pages = json.parseToJsonElement(resp.body?.string().orEmpty())
+                            .jsonObject["query"]?.jsonObject?.get("pages")?.jsonObject
+                        val geoThumb = pages?.values?.asSequence()
+                            ?.mapNotNull { it.jsonObject["thumbnail"]?.jsonObject?.get("source")?.jsonPrimitive?.content }
+                            ?.firstOrNull { isUsableBannerUrl(it) }
+                        if (!geoThumb.isNullOrBlank()) {
+                            liveBannerCache[cacheKey] = geoThumb
+                            return@withContext geoThumb
+                        }
+                    }
+                }
+            }
+        }
+
+        geoData.resolvePlaceBanner(cleanCity, cc)
+    }
+
+    private suspend fun batchEnrichDestinationBanners(
+        options: List<DestinationOption>,
+        geoData: BundledGeoData
+    ): List<DestinationOption> = withContext(Dispatchers.IO) {
+        if (options.isEmpty()) return@withContext options
+        val countryUrls = geoData.countryPhotos.values.map { it.url }.toSet()
+
+        // Find options that are still using a generic country banner (not yet a unique city/town banner)
+        val needingUnique = options.take(12).filter { opt ->
+            val key = "${opt.city.substringBefore(" (").trim().lowercase(Locale.US)}|${opt.countryCode.uppercase(Locale.US)}"
+            key !in geoData.cityBanners &&
+                key !in liveBannerCache &&
+                (opt.coverUrl.isBlank() || opt.coverUrl in countryUrls)
+        }
+
+        if (needingUnique.isNotEmpty()) {
+            runCatching {
+                val titlesParam = needingUnique.joinToString("|") { it.city.substringBefore(" (").trim() }
+                val encoded = URLEncoder.encode(titlesParam, "UTF-8").replace("%7C", "|")
+                val url = "https://en.wikipedia.org/w/api.php?action=query&redirects=1&prop=pageimages&piprop=thumbnail&pithumbsize=960&format=json&titles=$encoded"
+                val req = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val qObj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["query"]?.jsonObject
+                        if (qObj != null) {
+                            val redirects = qObj["redirects"]?.jsonArray?.associate {
+                                it.jsonObject["from"]!!.jsonPrimitive.content to it.jsonObject["to"]!!.jsonPrimitive.content
+                            }.orEmpty()
+                            val normalized = qObj["normalized"]?.jsonArray?.associate {
+                                it.jsonObject["from"]!!.jsonPrimitive.content to it.jsonObject["to"]!!.jsonPrimitive.content
+                            }.orEmpty()
+                            val pageThumbs = mutableMapOf<String, String>()
+                            qObj["pages"]?.jsonObject?.values?.forEach { pEl ->
+                                val p = pEl.jsonObject
+                                val t = p["title"]?.jsonPrimitive?.content.orEmpty()
+                                val th = p["thumbnail"]?.jsonObject?.get("source")?.jsonPrimitive?.content.orEmpty()
+                                val low = th.lowercase(Locale.US)
+                                if (th.isNotBlank() && listOf("flag", "coat_of_arms", "seal", ".svg", "logo", "map").none { low.contains(it) }) {
+                                    pageThumbs[t] = th
+                                }
+                            }
+                            for (opt in needingUnique) {
+                                val rawName = opt.city.substringBefore(" (").trim()
+                                val norm = normalized[rawName] ?: rawName
+                                val finalT = redirects[norm] ?: norm
+                                val foundThumb = pageThumbs[finalT]
+                                    ?: pageThumbs.entries.firstOrNull { it.key.equals(rawName, true) }?.value
+                                if (!foundThumb.isNullOrBlank()) {
+                                    liveBannerCache["${rawName.lowercase(Locale.US)}|${opt.countryCode.uppercase(Locale.US)}"] = foundThumb
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        options.map { opt ->
+            val rawName = opt.city.substringBefore(" (").trim()
+            val cacheKey = "${rawName.lowercase(Locale.US)}|${opt.countryCode.uppercase(Locale.US)}"
+            val unique = geoData.cityBanners[cacheKey]
+                ?: liveBannerCache[cacheKey]
+                ?: geoData.resolvePlaceBanner(rawName, opt.countryCode)
+            opt.copy(coverUrl = unique.ifBlank { opt.coverUrl })
+        }
+    }
+
     /**
      * Searches EVERY city, town, village, island, and region on Earth:
      * 1. Instant offline match across all 3,040 bundled world cities + 242 countries
      * 2. Live worldwide OpenStreetMap Photon settlement search (cities, towns, villages, islands, states)
+     * 3. Unique city/town/place banner resolution so places in the same country each get their own distinct banner
      */
     suspend fun searchCitiesAndTownsWorldwide(
         query: String,
@@ -53,22 +203,25 @@ object WorldPlacesService {
             val curatedFeatured = listOf(
                 DestinationOption("Tokyo", "Japan", "Japan", "JP", 35.6762, 139.6503),
                 DestinationOption("Kyoto", "Japan", "Japan", "JP", 35.0116, 135.7681),
+                DestinationOption("Osaka", "Japan", "Japan", "JP", 34.6937, 135.5023),
                 DestinationOption("Rome", "Italy", "Italy", "IT", 41.9028, 12.4964),
+                DestinationOption("Positano", "Amalfi Coast, Italy", "Italy", "IT", 40.6281, 14.4850),
+                DestinationOption("Venice", "Italy", "Italy", "IT", 45.4408, 12.3155),
                 DestinationOption("Paris", "France", "France", "FR", 48.8566, 2.3522),
+                DestinationOption("Nice", "French Riviera, France", "France", "FR", 43.7102, 7.2620),
                 DestinationOption("New York", "United States", "United States", "US", 40.7128, -74.0060),
+                DestinationOption("San Francisco", "California, United States", "United States", "US", 37.7749, -122.4194),
                 DestinationOption("Barcelona", "Spain", "Spain", "ES", 41.3874, 2.1686),
                 DestinationOption("London", "United Kingdom", "United Kingdom", "GB", 51.5072, -0.1276),
+                DestinationOption("Edinburgh", "Scotland, United Kingdom", "United Kingdom", "GB", 55.9533, -3.1883),
                 DestinationOption("Lisbon", "Portugal", "Portugal", "PT", 38.7223, -9.1393),
+                DestinationOption("Santorini", "Cyclades, Greece", "Greece", "GR", 36.4618, 25.3753),
                 DestinationOption("Reykjavik", "Iceland", "Iceland", "IS", 64.1466, -21.9426),
                 DestinationOption("Seoul", "South Korea", "South Korea", "KR", 37.5665, 126.9780),
-                DestinationOption("Sydney", "Australia", "Australia", "AU", -33.8688, 151.2093),
-                DestinationOption("Cape Town", "South Africa", "South Africa", "ZA", -33.9249, 18.4241),
-                DestinationOption("Marrakech", "Morocco", "Morocco", "MA", 31.6295, -7.9811),
-                DestinationOption("Queenstown", "New Zealand", "New Zealand", "NZ", -45.0312, 168.6626),
-                DestinationOption("Cusco", "Peru", "Peru", "PE", -13.5320, -71.9675)
+                DestinationOption("Sydney", "Australia", "Australia", "AU", -33.8688, 151.2093)
             )
             return@withContext curatedFeatured.map { dest ->
-                dest.copy(coverUrl = geoData.countryPhotos[dest.countryCode]?.url.orEmpty())
+                dest.copy(coverUrl = geoData.resolvePlaceBanner(dest.city, dest.countryCode))
             }
         }
 
@@ -85,7 +238,7 @@ object WorldPlacesService {
             .take(15)
             .forEach { item ->
                 val countryName = GeoAssetsLoader.countryNameForIso2(item.countryCode)
-                val cover = geoData.countryPhotos[item.countryCode]?.url.orEmpty()
+                val cover = geoData.resolvePlaceBanner(item.city, item.countryCode)
                 val key = "${item.city.lowercase(Locale.US)}_${item.countryCode}"
                 results[key] = DestinationOption(
                     city = item.city,
@@ -139,15 +292,15 @@ object WorldPlacesService {
                             countryCode = cc.ifBlank { "XX" },
                             lat = lat,
                             lng = lng,
-                            coverUrl = geoData.countryPhotos[cc]?.url.orEmpty()
+                            coverUrl = geoData.resolvePlaceBanner(name, cc)
                         )
                     }
                 }
             }
         }
 
-        // Enrich top result cover photo from Wikipedia if country photo is missing
-        results.values.take(limit).toList()
+        // 3. Batch-resolve unique city/town banners from Wikipedia so every town in a country gets its own photo!
+        batchEnrichDestinationBanners(results.values.take(limit).toList(), geoData)
     }
 
     /**

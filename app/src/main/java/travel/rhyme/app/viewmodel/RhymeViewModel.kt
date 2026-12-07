@@ -95,10 +95,19 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
                     json.decodeFromString<PersistedAppState>(savedJson)
                 }.onSuccess { restored ->
                     val migrated = backfillSavedInputsIfNeeded(restored)
-                    RhymeColors.applyPreset(migrated.profile.themePreset)
-                    _appState.value = migrated
-                    RelaxCountdownWidgetReceiver.syncTripsToWidget(context, migrated.trips, migrated.profile.themePreset)
-                    LauncherIconManager.syncLauncherIcon(context, migrated.profile.themePreset)
+                    val externalWidgetStyle = RelaxCountdownWidgetReceiver.getStoredWidgetStyle(context)
+                    val syncedState = if (externalWidgetStyle != null && externalWidgetStyle != migrated.profile.countdownWidgetStyle) {
+                        migrated.copy(profile = migrated.profile.copy(countdownWidgetStyle = externalWidgetStyle))
+                    } else migrated
+                    RhymeColors.applyPreset(syncedState.profile.themePreset)
+                    _appState.value = syncedState
+                    RelaxCountdownWidgetReceiver.syncTripsToWidget(
+                        context = context,
+                        trips = syncedState.trips,
+                        themePreset = syncedState.profile.themePreset,
+                        widgetStyle = syncedState.profile.countdownWidgetStyle
+                    )
+                    LauncherIconManager.syncLauncherIcon(context, syncedState.profile.themePreset)
                 }
             }
             _isHydrated.value = true
@@ -147,7 +156,12 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
         _selectedSpot.value?.let { sel ->
             _selectedSpot.value = updated.spots.find { it.id == sel.id }
         }
-        RelaxCountdownWidgetReceiver.syncTripsToWidget(getApplication(), updated.trips, updated.profile.themePreset)
+        RelaxCountdownWidgetReceiver.syncTripsToWidget(
+            context = getApplication(),
+            trips = updated.trips,
+            themePreset = updated.profile.themePreset,
+            widgetStyle = updated.profile.countdownWidgetStyle
+        )
     }
 
     /**
@@ -450,11 +464,10 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
                         editPrefs[stateKey] = serialized
                     }
                 }
-                delay(180)
                 LauncherIconManager.syncLauncherIcon(
                     context = context,
                     targetPreset = preset,
-                    forceLauncherCacheFlush = true
+                    forceLauncherCacheFlush = false
                 )
             }
         }
@@ -468,9 +481,28 @@ class RhymeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun cycleCountdownWidgetStyle() {
         val all = CountdownWidgetStyle.entries
+        var chosen = CountdownWidgetStyle.DUAL_HORIZON
         updateAndPersist { state ->
             val next = all[(all.indexOf(state.profile.countdownWidgetStyle) + 1) % all.size]
+            chosen = next
             state.copy(profile = state.profile.copy(countdownWidgetStyle = next))
+        }
+        showToast("Home widget style: ${chosen.label}")
+    }
+
+    fun setCountdownWidgetStyle(style: CountdownWidgetStyle) {
+        updateAndPersist { state ->
+            state.copy(profile = state.profile.copy(countdownWidgetStyle = style))
+        }
+        showToast("Home widget style: ${style.label}")
+    }
+
+    fun syncExternalWidgetStyleIfChanged() {
+        val ext = RelaxCountdownWidgetReceiver.getStoredWidgetStyle(getApplication()) ?: return
+        if (ext != _appState.value.profile.countdownWidgetStyle) {
+            updateAndPersist { state ->
+                state.copy(profile = state.profile.copy(countdownWidgetStyle = ext))
+            }
         }
     }
 

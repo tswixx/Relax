@@ -343,7 +343,8 @@ object SocialMediaService {
                 }
             }
 
-            // 2c. Also query public TikWM metadata API for TikTok (returns playable MP4 stream for frame OCR, high-res cover, full title, and POI!)
+            // 2c. Also query public TikWM metadata API for TikTok (returns playable MP4 stream for frame OCR, Photo Mode carousel images, high-res cover, full title, and POI!)
+            var tikTokCarouselUrls = emptyList<String>()
             if (videoStream.isBlank() || (title.isBlank() && description.isBlank()) || taggedPoiName.isBlank()) {
                 runCatching {
                     val api = "https://www.tikwm.com/api/?url=${URLEncoder.encode(finalUrl, "UTF-8")}"
@@ -368,7 +369,12 @@ object SocialMediaService {
                                         ?: data["cover"]?.jsonPrimitive?.contentOrNull
                                         ?: ""
                                 }
-                                if (videoStream.isBlank()) {
+                                // TikTok Photo Mode slides (huge travel list format where every slide names 1 café/restaurant!)
+                                val imgArr = data["images"]?.jsonArray
+                                if (imgArr != null && imgArr.isNotEmpty()) {
+                                    tikTokCarouselUrls = imgArr.mapNotNull { it.jsonPrimitive.contentOrNull?.takeIf { u -> u.startsWith("http") } }.take(6)
+                                }
+                                if (videoStream.isBlank() && tikTokCarouselUrls.isEmpty()) {
                                     val playRaw = data["play"]?.jsonPrimitive?.contentOrNull.orEmpty()
                                     if (playRaw.startsWith("http")) videoStream = playRaw
                                 }
@@ -385,11 +391,16 @@ object SocialMediaService {
                     }
                 }
             }
+            if (tikTokCarouselUrls.isNotEmpty()) {
+                val slideOcr = ocrMultipleImageUrls(tikTokCarouselUrls, author)
+                if (slideOcr.isNotBlank()) extraExtractedLines.add(slideOcr)
+            }
         }
 
         if (detectedSource == SourceType.INSTAGRAM) {
             val shortcode = extractInstagramShortcode(finalUrl) ?: extractInstagramShortcode(cleanUrl)
-            // 2a. Public Instagram Captioned Embed page (returns full multi-line caption & tagged location without login!)
+            // 2a. Public Instagram Captioned Embed page (returns full multi-line caption, carousel images & tagged location without login!)
+            var igSlideUrls = emptyList<String>()
             if (!shortcode.isNullOrBlank()) {
                 runCatching {
                     val embedUrl = "https://www.instagram.com/p/$shortcode/embed/captioned/"
@@ -408,12 +419,25 @@ object SocialMediaService {
                                 val loc = stripHtml(it.groupValues[1]).trim()
                                 if (loc.isNotBlank()) taggedPoiName = loc
                             }
-                            Regex("class=[\"']EmbeddedMediaImage[\"'][^>]+src=[\"']([^\"']+)[\"']").find(embedHtml)?.let {
-                                thumb = stripHtml(it.groupValues[1]).replace("&amp;", "&")
+                            // JSON-LD contentLocation fallback inside IG embed
+                            if (taggedPoiName.isBlank()) {
+                                Regex("\"contentLocation\"\\s*:\\s*\\{[^}]*\"name\"\\s*:\\s*\"([^\"]+)\"").find(embedHtml)?.let {
+                                    taggedPoiName = stripHtml(it.groupValues[1]).trim()
+                                }
+                            }
+                            val mediaImgs = Regex("class=[\"']EmbeddedMediaImage[\"'][^>]+src=[\"']([^\"']+)[\"']")
+                                .findAll(embedHtml)
+                                .map { stripHtml(it.groupValues[1]).replace("&amp;", "&") }
+                                .filter { it.startsWith("http") }
+                                .distinct()
+                                .toList()
+                            if (mediaImgs.isNotEmpty()) {
+                                thumb = mediaImgs.first()
+                                if (mediaImgs.size > 1) igSlideUrls = mediaImgs.take(5)
                             }
                             val capMatch = Regex("class=[\"']Caption[\"'][^>]*>(.*?)</div>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)).find(embedHtml)
                             if (capMatch != null) {
-                                var capRaw = capMatch.groupValues[1]
+                                val capRaw = capMatch.groupValues[1]
                                     .replace(Regex("<a[^>]+class=[\"']CaptionUsername[\"'][^>]*>.*?</a>", RegexOption.DOT_MATCHES_ALL), "")
                                     .replace(Regex("<div[^>]+class=[\"']CaptionCommentsExpand[\"'][^>]*>.*?</div>", RegexOption.DOT_MATCHES_ALL), "")
                                     .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
@@ -429,6 +453,10 @@ object SocialMediaService {
                     }
                 }
             }
+            if (igSlideUrls.isNotEmpty()) {
+                val igSlideOcr = ocrMultipleImageUrls(igSlideUrls.drop(1), author)
+                if (igSlideOcr.isNotBlank()) extraExtractedLines.add(igSlideOcr)
+            }
 
             // 2b. Social Preview Crawler fallback (facebookexternalhit returns full og:description caption)
             if (description.isBlank()) {
@@ -443,7 +471,6 @@ object SocialMediaService {
                             val ogDesc = extractMetaTag(botHtml, "og:description").orEmpty()
                             val ogTitle = cleanSocialTitle(extractMetaTag(botHtml, "og:title").orEmpty())
                             if (thumb.isBlank()) thumb = extractMetaTag(botHtml, "og:image").orEmpty()
-                            // Strip "1,234 likes, 56 comments - creator on Jan 1, 2026: \"Actual caption\""
                             val quoted = Regex(":\\s*[\"“](.*)[\"”]\\.?$", RegexOption.DOT_MATCHES_ALL).find(ogDesc)?.groupValues?.getOrNull(1)
                             val parsedDesc = (quoted ?: ogDesc).trim()
                             if (parsedDesc.isNotBlank() && !isBoilerplatePlatformTitle(parsedDesc)) {
@@ -479,7 +506,7 @@ object SocialMediaService {
                 }
             }
 
-            // 2b. Extract full YouTube video description & timestamp chapter titles from watch HTML
+            // 2b. Extract full YouTube video description, tagged location & timestamp chapter titles from watch HTML
             val ytHtml = if (initialHtml.contains("shortDescription")) {
                 initialHtml
             } else {
@@ -507,7 +534,11 @@ object SocialMediaService {
                         description = decodedDesc
                     }
                 }
-                // Also extract YouTube video chapter titles (creators often name every restaurant/landmark in chapters!)
+                if (taggedPoiName.isBlank()) {
+                    Regex("\"locationName\":\\{\"simpleText\":\"((?:\\\\.|[^\"\\\\])+)\"").find(ytHtml)?.let { lm ->
+                        taggedPoiName = runCatching { json.decodeFromString<String>("\"${lm.groupValues[1]}\"") }.getOrDefault("").trim()
+                    }
+                }
                 Regex("\"chapterRenderer\":\\{\"title\":\\{\"simpleText\":\"((?:\\\\.|[^\"\\\\])+)\"").findAll(ytHtml).forEach { cm ->
                     val chTitle = runCatching {
                         json.decodeFromString<String>("\"${cm.groupValues[1]}\"")
@@ -515,6 +546,28 @@ object SocialMediaService {
                     if (chTitle.length in 3..65 && !chTitle.equals("intro", true) && !chTitle.equals("outro", true)) {
                         extraExtractedLines.add("📍 $chTitle")
                     }
+                }
+            }
+        }
+
+        // 2d. Google Maps HTML / OpenGraph fallback (important for short maps.app.goo.gl links & shared Google Maps lists!)
+        if (detectedSource == SourceType.GOOGLE_MAPS && initialHtml.isNotBlank()) {
+            val ogTitle = extractMetaTag(initialHtml, "og:title").orEmpty()
+                .removeSuffix(" · Google Maps")
+                .removeSuffix(" - Google Maps")
+                .trim()
+            val ogDesc = extractMetaTag(initialHtml, "og:description").orEmpty().trim()
+            if (ogTitle.isNotBlank() && !isBoilerplatePlatformTitle(ogTitle) && title.isBlank()) {
+                title = ogTitle
+                if (taggedPoiName.isBlank()) taggedPoiName = ogTitle
+            }
+            if (ogDesc.isNotBlank() && !isBoilerplatePlatformTitle(ogDesc)) {
+                description = ogDesc
+            }
+            if (explicitLat == null || explicitLng == null) {
+                Regex("center=(-?\\d+\\.\\d+)%2C(-?\\d+\\.\\d+)").find(initialHtml)?.let { m ->
+                    explicitLat = m.groupValues[1].toDoubleOrNull()
+                    explicitLng = m.groupValues[2].toDoubleOrNull()
                 }
             }
         }
@@ -547,7 +600,6 @@ object SocialMediaService {
         }
 
         // 4. On-Device ML Kit OCR on the Video Cover Thumbnail & Sampled Video Frames!
-        //    Catches burned-in on-screen venue titles (e.g. "1. Café de Flore" shown on video frames when caption is vague).
         val ocrVideoText = if (detectedSource in setOf(SourceType.TIKTOK, SourceType.INSTAGRAM, SourceType.YOUTUBE)) {
             ocrRemoteMediaFrames(thumbUrl = thumb, videoStreamUrl = videoStream, creatorHandle = author)
         } else ""
@@ -555,7 +607,6 @@ object SocialMediaService {
             extraExtractedLines.add(ocrVideoText)
         }
 
-        // Include any tagged POI + on-screen sticker/OCR texts + extra caption text pasted alongside the URL
         val extraUserText = rawUrl.replace(cleanUrl, "").trim()
         val poiLine = if (taggedPoiName.isNotBlank()) {
             if (taggedPoiCity.isNotBlank() && !taggedPoiName.contains(taggedPoiCity, true)) {
@@ -596,8 +647,64 @@ object SocialMediaService {
         )
     }
 
+    private fun isUsefulOcrLine(raw: String, handleClean: String): Boolean {
+        val txt = raw.trim()
+        if (txt.length !in 3..64) return false
+        val lower = txt.lowercase(Locale.US)
+        val uiNoise = setOf(
+            "tiktok", "instagram", "reels", "shorts", "following", "for you", "friends",
+            "original sound", "original audio", "promoted", "sponsored", "shop now",
+            "learn more", "sign up", "log in", "search", "share", "comment", "reply",
+            "translate", "see translation", "more", "capcut"
+        )
+        if (lower in uiNoise) return false
+        if (lower.startsWith("original sound") || lower.startsWith("original audio") || lower.contains("capcut")) return false
+        if (handleClean.isNotBlank() && lower.contains(handleClean)) return false
+        if (txt.startsWith("@")) return false
+        if (txt.matches(Regex("^[\\d:%\\s+.,/\\-•|]+$"))) return false
+        if (txt.matches(Regex("^\\d+(?:\\.\\d+)?[kKmM]?\\s*(?:likes|views|comments|shares)?$", RegexOption.IGNORE_CASE))) return false
+        return true
+    }
+
+    private suspend fun ocrMultipleImageUrls(
+        urls: List<String>,
+        creatorHandle: String
+    ): String = withContext(Dispatchers.IO) {
+        if (urls.isEmpty()) return@withContext ""
+        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        val collected = LinkedHashSet<String>()
+        val handleClean = creatorHandle.removePrefix("@").lowercase(Locale.US)
+        try {
+            for (u in urls.take(6)) {
+                runCatching {
+                    val req = Request.Builder().url(u).header("User-Agent", DESKTOP_BROWSER_UA).build()
+                    WorldPlacesService.httpClient.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val bytes = resp.body?.bytes()
+                            if (bytes != null && bytes.isNotEmpty()) {
+                                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                if (bmp != null) {
+                                    val vision = recognizer.process(InputImage.fromBitmap(bmp, 0)).await()
+                                    vision.textBlocks.flatMap { it.lines }.forEach { line ->
+                                        if (isUsefulOcrLine(line.text, handleClean)) {
+                                            collected.add("📍 ${line.text.trim()}")
+                                        }
+                                    }
+                                    bmp.recycle()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            runCatching { recognizer.close() }
+        }
+        collected.joinToString("\n")
+    }
+
     /**
-     * Runs real on-device Google ML Kit OCR on a social post's cover thumbnail AND up to 4 keyframes
+     * Runs real on-device Google ML Kit OCR on a social post's cover thumbnail AND up to 5 keyframes
      * sampled directly from its video stream (bounded by a fast timeout so UI stays snappy).
      */
     private suspend fun ocrRemoteMediaFrames(
@@ -611,14 +718,9 @@ object SocialMediaService {
         val handleClean = creatorHandle.removePrefix("@").lowercase(Locale.US)
 
         fun acceptOcrLine(raw: String) {
-            val txt = raw.trim()
-            if (txt.length !in 3..64) return
-            val lower = txt.lowercase(Locale.US)
-            if (lower == "tiktok" || lower == "instagram" || lower == "reels" || lower == "shorts") return
-            if (handleClean.isNotBlank() && lower.contains(handleClean)) return
-            if (txt.startsWith("@")) return
-            if (txt.matches(Regex("^[\\d:%\\s+.,/-]+$"))) return
-            collectedLines.add(txt)
+            if (isUsefulOcrLine(raw, handleClean)) {
+                collectedLines.add("📍 ${raw.trim()}")
+            }
         }
 
         try {
@@ -642,9 +744,9 @@ object SocialMediaService {
                 }
             }
 
-            // 2. Sample up to 4 keyframes from direct MP4 video stream if available (e.g. TikTok stream)
+            // 2. Sample up to 5 keyframes from direct MP4 video stream if available
             if (videoStreamUrl.startsWith("http", true) && !videoStreamUrl.contains(".m3u8", true)) {
-                withTimeoutOrNull(6_500L) {
+                withTimeoutOrNull(7_000L) {
                     val retriever = MediaMetadataRetriever()
                     try {
                         retriever.setDataSource(
@@ -652,9 +754,9 @@ object SocialMediaService {
                             mapOf("User-Agent" to DESKTOP_BROWSER_UA)
                         )
                         val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                            ?.toLongOrNull() ?: 10_000L
-                        val sampleUsList = listOf(0.15, 0.40, 0.65, 0.85)
-                            .map { frac -> ((durMs * frac).toLong().coerceIn(500L, 25_000L)) * 1000L }
+                            ?.toLongOrNull() ?: 12_000L
+                        val sampleUsList = listOf(0.12, 0.30, 0.50, 0.70, 0.88)
+                            .map { frac -> ((durMs * frac).toLong().coerceIn(400L, 28_000L)) * 1000L }
                             .distinct()
                         for (timeUs in sampleUsList) {
                             val frame = retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)

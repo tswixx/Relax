@@ -78,12 +78,20 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (viewModel.isHydrated.value) {
+            viewModel.syncExternalWidgetStyleIfChanged()
+        }
+    }
+
     override fun onStop() {
         super.onStop()
         if (!isChangingConfigurations && viewModel.isHydrated.value) {
             LauncherIconManager.syncLauncherIcon(
-                applicationContext,
-                viewModel.appState.value.profile.themePreset
+                context = applicationContext,
+                targetPreset = viewModel.appState.value.profile.themePreset,
+                forceLauncherCacheFlush = true
             )
         }
     }
@@ -349,6 +357,7 @@ fun RhymeAppRoot(viewModel: RhymeViewModel) {
                             onSelectTheme = { viewModel.setThemePreset(it) },
                             onSelectMapStyle = { viewModel.setMapStyle(it) },
                             onCycleWidgetStyle = { viewModel.cycleCountdownWidgetStyle() },
+                            onSelectWidgetStyle = { viewModel.setCountdownWidgetStyle(it) },
                             onAddFlight = { viewModel.addTrackedFlight(it) },
                             onRemoveFlight = { viewModel.removeTrackedFlight(it) },
                             onAddAiMemory = { viewModel.addAiMemory(it) },

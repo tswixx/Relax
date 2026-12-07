@@ -8,11 +8,17 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
+  <canvas id="confettiCanvas" class="confetti-canvas"></canvas>
   <div id="toastPill" class="toast hidden"></div>
 
+  <!-- Interactive Onboarding Showcase Overlay -->
+  <div id="onboardingOverlay" class="onboarding-overlay hidden">
+    <div id="onboardingCard" class="onboarding-card bouncy-card"></div>
+  </div>
+
   <!-- Sign-In / Sign-Up Overlay (Google, Email 6-Digit Code, Quick Profile, or JSON Backup) -->
-  <div id="authOverlay" class="auth-overlay">
-    <div class="auth-card">
+  <div id="authOverlay" class="auth-overlay hidden">
+    <div class="auth-card modal-pop">
       <div class="brand-row">
         <img id="authAppIcon" src="../assets/icon_sky.png" alt="Relax" class="brand-icon" />
         <div>
@@ -21,14 +27,14 @@
         </div>
       </div>
 
-      <button id="googleSignInBtn" class="ghost-btn" style="height:46px; font-weight:750;">
-        <svg width="18" height="18" viewBox="0 0 24 24"><path fill="#4285F4" d="M21.6 12.23c0-.71-.06-1.4-.18-2.05H12v3.88h5.38c-.23 1.25-.94 2.31-2 3.02v2.5h3.24c1.89-1.74 2.98-4.31 2.98-7.35z"/><path fill="#34A853" d="M12 22c2.7 0 4.96-.9 6.62-2.42l-3.24-2.5c-.9.6-2.04.96-3.38.96-2.6 0-4.81-1.76-5.6-4.12H3.06v2.58C4.71 19.78 8.09 22 12 22z"/><path fill="#FBBC05" d="M6.4 13.92A5.98 5.98 0 0 1 6.08 12c0-.68.12-1.32.32-1.92V7.5H3.06A9.98 9.98 0 0 0 2 12c0 1.62.38 3.15 1.06 4.5l3.34-2.58z"/><path fill="#EA4335" d="M12 5.96c1.47 0 2.79.5 3.82 1.5l2.87-2.87C16.95 2.98 14.7 2 12 2 8.09 2 4.71 4.22 3.06 7.5l3.34 2.58c.79-2.36 3-4.12 5.6-4.12z"/></svg>
+      <button id="googleSignInBtn" class="ghost-btn bouncy" style="height:46px; font-weight:750;">
+        <span id="authGoogleIcon"></span>
         Continue with Google Account
       </button>
 
-      <div style="display:flex; gap:6px; background:var(--muted); padding:4px; border-radius:12px;">
-        <button id="tabEmailCode" class="ghost-btn" style="flex:1; border:none;">Email + 6-Digit Code</button>
-        <button id="tabQuickLocal" class="ghost-btn" style="flex:1; border:none; background:transparent;">Quick Profile</button>
+      <div class="segmented-pill">
+        <button id="tabEmailCode" class="seg-btn active">Email + 6-Digit Code</button>
+        <button id="tabQuickLocal" class="seg-btn">Quick Profile</button>
       </div>
 
       <div id="emailAuthPane" style="display:flex; flex-direction:column; gap:10px;">
@@ -37,20 +43,21 @@
         <div id="otpVerifyBox" style="display:none; flex-direction:column; gap:8px;">
           <div id="otpHintBanner" class="badge-pill" style="justify-content:space-between; padding:8px 12px;"></div>
           <input id="authOtpDigits" type="text" maxlength="6" class="field otp-input" placeholder="000000" />
-          <button id="verifyOtpBtn" class="primary-action-btn">Verify 6-Digit Code &amp; Sign In</button>
+          <button id="verifyOtpBtn" class="primary-action-btn bouncy">Verify 6-Digit Code &amp; Sign In</button>
         </div>
-        <button id="sendOtpBtn" class="primary-action-btn">Send 6-Digit Verification Code</button>
+        <button id="sendOtpBtn" class="primary-action-btn bouncy">Send 6-Digit Verification Code</button>
       </div>
 
       <div id="localAuthPane" style="display:none; flex-direction:column; gap:10px;">
         <input id="localNameInput" type="text" class="field" placeholder="Your Name" />
+        <input id="localHandleInput" type="text" class="field" placeholder="@handle (optional)" />
         <input id="localCityInput" type="text" class="field" placeholder="Home City (optional, e.g. London)" />
-        <button id="localLoginBtn" class="primary-action-btn">Continue to Relax</button>
+        <button id="localLoginBtn" class="primary-action-btn bouncy">Continue to Relax</button>
       </div>
 
-      <div style="display:flex; justify-content:space-between; align-items:center; padding-top:6px; border-top:1px solid var(--border);">
-        <span style="font-size:0.78rem; color:var(--sub);">Have an Android or PC backup?</span>
-        <button id="restoreBackupAuthBtn" class="ghost-btn">Import .json Backup</button>
+      <div style="display:flex; justify-content:space-between; align-items:center; padding-top:8px; border-top:1px solid var(--border); gap:8px;">
+        <button id="viewTourAuthBtn" class="ghost-btn bouncy" style="font-size:0.76rem; padding:7px 12px;">Interactive Tour</button>
+        <button id="restoreBackupAuthBtn" class="ghost-btn bouncy" style="font-size:0.76rem; padding:7px 12px;">Import .json Backup</button>
       </div>
     </div>
   </div>
@@ -60,60 +67,113 @@
     <aside class="sidebar">
       <div style="display:flex; flex-direction:column; gap:18px;">
         <div class="brand-row" style="padding:4px 8px;">
-          <img id="sidebarAppIcon" src="../assets/icon_sky.png" alt="Relax" style="width:38px; height:38px; border-radius:11px;" />
+          <img id="sidebarAppIcon" src="../assets/icon_sky.png" alt="Relax" class="sidebar-logo-img" />
           <div>
-            <div class="wordmark" style="font-size:1.35rem;">relax<span>.</span></div>
-            <div id="activeThemeLabel" style="font-size:0.72rem; color:var(--sub);">Relax Sky</div>
+            <div class="wordmark" style="font-size:1.42rem;">relax<span>.</span></div>
+            <div id="activeThemeLabel" style="font-size:0.73rem; color:var(--sub); font-weight:600;">Relax Sky</div>
           </div>
         </div>
 
-        <button id="openImportModalBtn" class="primary-action-btn">+ Save &amp; Import</button>
+        <button id="openImportModalBtn" class="primary-action-btn bouncy" style="width:100%;">
+          <span id="sidebarAddIcon"></span>
+          <span>Save &amp; Import</span>
+        </button>
 
-        <nav class="nav-group">
-          <button class="nav-btn active" data-tab="trips">✈️ Trips &amp; Routes</button>
-          <button class="nav-btn" data-tab="spots">📍 Saved Spots</button>
-          <button class="nav-btn" data-tab="vault">🎬 Trip Vault</button>
-          <button class="nav-btn" data-tab="passport">🌍 Passport &amp; Themes</button>
+        <nav class="nav-group" id="sidebarNavGroup">
+          <div id="navActiveIndicator" class="nav-active-pill"></div>
+          <button class="nav-btn active bouncy" data-tab="trips">
+            <span class="nav-ic" data-icon="ic_tab_trip"></span>
+            <span>Trips &amp; Routes</span>
+          </button>
+          <button class="nav-btn bouncy" data-tab="spots">
+            <span class="nav-ic" data-icon="ic_tab_spot"></span>
+            <span>Saved Spots</span>
+          </button>
+          <button class="nav-btn bouncy" data-tab="vault">
+            <span class="nav-ic" data-icon="ic_tab_reels"></span>
+            <span>Trip Vault</span>
+          </button>
+          <button class="nav-btn bouncy" data-tab="passport">
+            <span class="nav-ic" data-icon="ic_passport_globe"></span>
+            <span>Passport &amp; Themes</span>
+          </button>
         </nav>
       </div>
 
-      <div style="display:flex; flex-direction:column; gap:8px; padding:8px; border-top:1px solid var(--border);">
-        <div id="sidebarUserLabel" style="font-size:0.82rem; font-weight:700;">Traveller</div>
-        <div style="display:flex; gap:6px;">
-          <button id="joinCodeQuickBtn" class="ghost-btn" style="flex:1; font-size:0.75rem; padding:7px;">Join RLXT Code</button>
-          <button id="exportQuickBtn" class="ghost-btn" style="font-size:0.75rem; padding:7px 10px;">Backup</button>
+      <div class="sidebar-footer">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+          <div style="min-width:0;">
+            <div id="sidebarUserLabel" style="font-size:0.84rem; font-weight:750; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Traveller</div>
+            <div id="sidebarStatsLabel" style="font-size:0.72rem; color:var(--sub);">0 trips · 0 spots</div>
+          </div>
+          <span id="proSidebarBadge" class="pro-mini-badge bouncy" title="View 3D Member Pass">PRO</span>
+        </div>
+        <div style="display:flex; gap:6px; margin-top:6px;">
+          <button id="joinCodeQuickBtn" class="ghost-btn bouncy" style="flex:1; font-size:0.75rem; padding:7px 10px;">Join Code</button>
+          <button id="exportQuickBtn" class="ghost-btn bouncy" style="font-size:0.75rem; padding:7px 12px;">Backup</button>
         </div>
       </div>
     </aside>
 
     <section class="panel-column">
       <div class="panel-header">
-        <h2 id="panelTitle">Your Trips</h2>
-        <div id="panelHeaderAction"></div>
+        <div id="panelTitleWrap" style="min-width:0; flex:1;">
+          <h2 id="panelTitle">Your Trips</h2>
+          <div id="panelSubtitle" class="panel-subtitle"></div>
+        </div>
+        <div id="panelHeaderAction" style="display:flex; gap:6px; align-items:center;"></div>
       </div>
+      <div id="panelSubTabs" class="panel-subtabs hidden"></div>
       <div id="panelBody" class="panel-scroll"></div>
     </section>
 
     <section class="stage-column">
       <div class="map-toolbar" id="mapToolbar">
-        <button class="layer-chip active" data-style="liberty">Liberty Vector HD</button>
-        <button class="layer-chip" data-style="positron">Minimal Light</button>
-        <button class="layer-chip" data-style="dark">Night Dark</button>
-        <button class="layer-chip" data-style="topo">Topo HD</button>
-        <button class="layer-chip" data-style="satellite">Satellite HD</button>
+        <button class="layer-chip active bouncy" data-style="VOYAGER_HD">Liberty Vector HD</button>
+        <button class="layer-chip bouncy" data-style="POSITRON_LIGHT">Minimal Light</button>
+        <button class="layer-chip bouncy" data-style="DARK_MATTER">Night Dark</button>
+        <button class="layer-chip bouncy" data-style="TERRAIN_TOPO">Topo HD</button>
+        <button class="layer-chip bouncy" data-style="SATELLITE_HD">Satellite HD</button>
       </div>
+
+      <div id="globeToolbar" class="map-toolbar" style="display:none;">
+        <button id="uvGlobeToggleBtn" class="layer-chip bouncy">UV Blacklight</button>
+        <button id="resetGlobeViewBtn" class="layer-chip bouncy">Reset Spin</button>
+      </div>
+
       <div id="mapContainer"></div>
-      <canvas id="desktopGlobeCanvas" width="760" height="760" style="display:none; width:100%; height:100%; background:#0B0F17; cursor:grab;"></canvas>
+      <canvas id="desktopGlobeCanvas" width="960" height="960" style="display:none; width:100%; height:100%; cursor:grab;"></canvas>
       <div class="map-hint-pill" id="mapHintPill">Right-click anywhere on the world map to drop &amp; geocode a pin</div>
     </section>
   </div>
 
+  <!-- Floating Ask Relax AI Drawer -->
+  <div id="askRelaxDrawer" class="ai-drawer hidden">
+    <div class="ai-drawer-header">
+      <div style="display:flex; align-items:center; gap:8px;">
+        <span id="aiDrawerIcon"></span>
+        <div>
+          <strong style="font-size:0.96rem;">Ask Relax Assistant</strong>
+          <div id="aiDrawerTripLabel" style="font-size:0.72rem; color:var(--sub);">Live Place Discovery &amp; Route AI</div>
+        </div>
+      </div>
+      <button id="closeAiDrawerBtn" class="ghost-btn bouncy" style="padding:5px 10px;">✕</button>
+    </div>
+    <div id="aiQuickChips" class="ai-chips-row"></div>
+    <div id="aiMessagesList" class="ai-messages-list"></div>
+    <div class="ai-input-bar">
+      <input id="aiPromptInput" type="text" class="field" placeholder="Ask Relax to add places, adjust times, check weather, log expenses..." />
+      <button id="aiSendBtn" class="primary-action-btn bouncy" style="padding:10px 16px;">Send</button>
+    </div>
+  </div>
+
   <!-- Universal Modal Dialog -->
   <div id="modalBackdrop" class="modal-backdrop hidden">
-    <div id="modalContent" class="modal-card"></div>
+    <div id="modalContent" class="modal-card modal-pop"></div>
   </div>
 
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script src="icons.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

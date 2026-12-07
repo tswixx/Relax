@@ -105,8 +105,23 @@ fun CreateTripWizardScreen(
         "${startDate.format(fmt)} - ${endDate.format(fmt)}"
     }
 
-    // Whenever user picks a destination city/town or updates interests, populate saved spots + discover real places!
+    // Whenever user picks a destination city/town or updates interests, resolve its unique city banner & discover real places!
     LaunchedEffect(destination.city, destination.countryCode, selectedInterests.toList()) {
+        val countryUrls = geoData.countryPhotos.values.map { it.url }.toSet()
+        if (destination.coverUrl.isBlank() || destination.coverUrl in countryUrls) {
+            val uniqueCover = WorldPlacesService.resolveUniquePlaceBanner(
+                cityOrTown = destination.city,
+                country = destination.country,
+                countryCode = destination.countryCode,
+                lat = destination.lat,
+                lng = destination.lng,
+                geoData = geoData
+            )
+            if (uniqueCover.isNotBlank() && uniqueCover != destination.coverUrl) {
+                destination = destination.copy(coverUrl = uniqueCover)
+            }
+        }
+
         val prevSelectedCustom = candidateSpots.filter { it.id in selectedSpotIds && !it.city.equals(destination.city, true).not() }
         candidateSpots.clear()
         selectedSpotIds.clear()
@@ -456,13 +471,27 @@ private fun StepWhereWorldwideCard(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
                             .bouncyClickable(haptic = true) { onSelectDestination(dest) }
-                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        CountryIsoBadge(dest.countryCode)
+                        if (dest.coverUrl.isNotBlank()) {
+                            SpotImageThumbnail(
+                                imageUrl = dest.coverUrl,
+                                cornerRadius = 11.dp,
+                                modifier = Modifier.size(44.dp)
+                            )
+                        } else {
+                            CountryIsoBadge(dest.countryCode)
+                        }
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(dest.city, style = MaterialTheme.typography.titleMedium, color = RhymeColors.InkPrimary)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(dest.city, style = MaterialTheme.typography.titleMedium, color = RhymeColors.InkPrimary)
+                                CountryIsoBadge(dest.countryCode)
+                            }
                             Text(dest.subtitle.ifBlank { dest.country }, style = MaterialTheme.typography.bodySmall, color = RhymeColors.InkSecondary)
                         }
                         val savedCount = allSpots.count { it.city.equals(dest.city, true) }

@@ -402,7 +402,7 @@ fun AddImportModalSheet(
                             countryCode = lead.countryCode,
                             lat = lead.lat,
                             lng = lead.lng,
-                            coverUrl = lead.imageUrl.ifBlank { geoData.countryPhotos[lead.countryCode]?.url.orEmpty() }
+                            coverUrl = lead.imageUrl.ifBlank { geoData.resolvePlaceBanner(lead.city, lead.countryCode) }
                         )
                         onSaveAsTrip(
                             dest,

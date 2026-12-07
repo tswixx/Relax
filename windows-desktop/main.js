@@ -6,9 +6,12 @@ const crypto = require("crypto");
 
 let mainWindow = null;
 const pendingOtps = new Map();
+const geoCache = new Map();
 
 const DESKTOP_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const BOT_PREVIEW_UA =
+  "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)";
 
 function getStateFilePath() {
   return path.join(app.getPath("userData"), "relax_desktop_state_v2.json");
@@ -23,10 +26,10 @@ function getMediaVaultDir() {
 function createWindow() {
   const defaultIcon = path.join(__dirname, "assets", "icon_sky.png");
   mainWindow = new BrowserWindow({
-    width: 1340,
-    height: 860,
-    minWidth: 980,
-    minHeight: 660,
+    width: 1400,
+    height: 900,
+    minWidth: 1020,
+    minHeight: 680,
     title: "Relax — Travel & Itinerary Companion",
     icon: defaultIcon,
     backgroundColor: "#FCF8F5",
@@ -67,6 +70,29 @@ ipcMain.handle("relax:saveState", async (_event, stateObj) => {
     return true;
   } catch {
     return false;
+  }
+});
+
+// ---- Bundled Offline Geo Assets (Airports, Airlines, 3,040 Cities, 250+ City Banners, Country Polygons) ----
+ipcMain.handle("relax:loadBundledData", async (_event, fileName) => {
+  try {
+    const allowed = new Set([
+      "airlines.json",
+      "airports.json",
+      "city_banners.json",
+      "country_photos.json",
+      "world_cities.json",
+      "world_countries.geojson"
+    ]);
+    if (!allowed.has(fileName)) return null;
+    if (geoCache.has(fileName)) return geoCache.get(fileName);
+    const fullPath = path.join(__dirname, "assets", "data", fileName);
+    if (!fs.existsSync(fullPath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(fullPath, "utf8"));
+    geoCache.set(fileName, parsed);
+    return parsed;
+  } catch {
+    return null;
   }
 });
 
@@ -134,7 +160,7 @@ ipcMain.handle("relax:importJsonBackup", async () => {
   return fs.readFileSync(filePaths[0], "utf8");
 });
 
-// ---- Boarding Pass / PDF / Image Ticket Attachments ----
+// ---- Boarding Pass / PDF / Image Ticket Attachments & Vault Media ----
 ipcMain.handle("relax:attachTripFile", async () => {
   const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
     title: "Attach Boarding Pass, Hotel Voucher or Ticket",
@@ -154,14 +180,44 @@ ipcMain.handle("relax:attachTripFile", async () => {
   fs.copyFileSync(src, dest);
   return {
     localPath: dest,
+    fileUrl: `file://${dest.replace(/\\/g, "/")}`,
     title: baseName || "Attached Ticket",
-    kind: ext === ".pdf" ? "TICKET_PDF" : "IMAGE"
+    kind: ext === ".pdf" ? "TICKET_PDF" : "IMAGE",
+    mimeType: ext === ".pdf" ? "application/pdf" : "image/jpeg"
   };
+});
+
+ipcMain.handle("relax:pickVaultMedia", async () => {
+  const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+    title: "Select Travel Screenshots, Photos or Videos for Vault",
+    properties: ["openFile", "multiSelections"],
+    filters: [
+      { name: "Photos & Videos", extensions: ["png", "jpg", "jpeg", "webp", "mp4", "webm", "mov"] }
+    ]
+  });
+  if (canceled || !filePaths || !filePaths.length) return [];
+  return filePaths.map((src) => {
+    const ext = path.extname(src).toLowerCase() || ".jpg";
+    const baseName = path.basename(src, ext).replace(/_/g, " ");
+    const dest = path.join(
+      getMediaVaultDir(),
+      `vault_${Date.now()}_${crypto.randomBytes(3).toString("hex")}${ext}`
+    );
+    fs.copyFileSync(src, dest);
+    const isVideo = [".mp4", ".webm", ".mov"].includes(ext);
+    return {
+      localPath: dest,
+      fileUrl: `file://${dest.replace(/\\/g, "/")}`,
+      title: baseName,
+      isVideo
+    };
+  });
 });
 
 ipcMain.handle("relax:openLocalAttachment", async (_event, filePath) => {
   if (!filePath) return false;
-  await shell.openPath(filePath);
+  const cleaned = String(filePath).replace(/^file:\/\//i, "");
+  await shell.openPath(cleaned);
   return true;
 });
 
@@ -223,7 +279,7 @@ ipcMain.handle("relax:verifyEmailOtp", async (_event, rawEmail, entered) => {
   return false;
 });
 
-// ---- CORS-Free Social Media Video & Maps Metadata Extractor ----
+// ---- CORS-Free Deep Social Media Video & Maps Metadata Extractor ----
 function stripHtml(html) {
   return String(html || "")
     .replace(/<br\s*\/?>/gi, "\n")
@@ -231,8 +287,18 @@ function stripHtml(html) {
     .replace(/&amp;/g, "&")
     .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'")
-    .replace(/\s+/g, " ")
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/[ \t]+/g, " ")
     .trim();
+}
+
+function extractMeta(html, prop) {
+  const r1 = new RegExp(`<meta[^>]+(?:property|name)=["']${prop}["'][^>]+content=["']([^"']+)["']`, "i");
+  const r2 = new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${prop}["']`, "i");
+  const m = String(html || "").match(r1) || String(html || "").match(r2);
+  return m ? stripHtml(m[1]) : "";
 }
 
 ipcMain.handle("relax:extractSocialUrl", async (_event, rawInput) => {
@@ -242,6 +308,7 @@ ipcMain.handle("relax:extractSocialUrl", async (_event, rawInput) => {
 
   let finalUrl = cleanUrl;
   let html = "";
+  let videoStreamUrl = "";
   try {
     const resp = await fetch(cleanUrl, {
       redirect: "follow",
@@ -253,8 +320,10 @@ ipcMain.handle("relax:extractSocialUrl", async (_event, rawInput) => {
     });
     finalUrl = resp.url || cleanUrl;
     const ct = (resp.headers.get("content-type") || "").toLowerCase();
-    if (!ct.startsWith("video/")) {
-      html = (await resp.text()).slice(0, 650000);
+    if (ct.startsWith("video/")) {
+      videoStreamUrl = finalUrl;
+    } else {
+      html = (await resp.text()).slice(0, 700000);
     }
   } catch {}
 
@@ -282,15 +351,35 @@ ipcMain.handle("relax:extractSocialUrl", async (_event, rawInput) => {
   if (sourceType === "GOOGLE_MAPS") {
     const cm =
       finalUrl.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/) ||
-      finalUrl.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
+      finalUrl.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/) ||
+      finalUrl.match(/[?&](?:ll|q)=(-?\d+\.\d+),(-?\d+\.\d+)/);
     if (cm) {
       explicitLat = parseFloat(cm[1]);
       explicitLng = parseFloat(cm[2]);
     }
-    const pm = finalUrl.match(/\/maps\/place\/([^/@?]+)/);
+    const pm = finalUrl.match(/\/maps\/place\/([^/@?]+)/) || finalUrl.match(/[?&](?:q|query)=([^&]+)/);
     if (pm) {
-      title = decodeURIComponent(pm[1].replace(/\+/g, " "));
-      poiName = title;
+      const dec = decodeURIComponent(pm[1].replace(/\+/g, " "));
+      if (dec && !/^-?\d+\.\d+,-?\d+\.\d+$/.test(dec)) {
+        title = dec;
+        poiName = dec;
+      }
+    }
+    if (html) {
+      const ogT = extractMeta(html, "og:title").replace(/\s*[·\-]\s*Google Maps$/i, "").trim();
+      const ogD = extractMeta(html, "og:description");
+      if (ogT && ogT.toLowerCase() !== "google maps" && !title) {
+        title = ogT;
+        if (!poiName) poiName = ogT;
+      }
+      if (ogD && ogD.toLowerCase() !== "google maps") description = ogD;
+      if (explicitLat === null) {
+        const centerM = html.match(/center=(-?\d+\.\d+)%2C(-?\d+\.\d+)/);
+        if (centerM) {
+          explicitLat = parseFloat(centerM[1]);
+          explicitLng = parseFloat(centerM[2]);
+        }
+      }
     }
   }
 
@@ -303,11 +392,36 @@ ipcMain.handle("relax:extractSocialUrl", async (_event, rawInput) => {
       );
       if (oe.ok) {
         const j = await oe.json();
-        title = j.title || "";
+        title = (j.title || "").replace(/\s*\|\s*TikTok$/i, "").trim();
         author = j.author_name || "";
         thumb = j.thumbnail_url || "";
       }
     } catch {}
+
+    // Parse __UNIVERSAL_DATA_FOR_REHYDRATION__ stickers & POI if present
+    const scriptM = html.match(/<script[^>]+id=["']__UNIVERSAL_DATA_FOR_REHYDRATION__["'][^>]*>([\s\S]*?)<\/script>/i);
+    if (scriptM) {
+      try {
+        const root = JSON.parse(scriptM[1]);
+        const scope = root.__DEFAULT_SCOPE__ || {};
+        const detailKey = Object.keys(scope).find((k) => k.includes("video-detail") || (scope[k] && scope[k].itemInfo));
+        const itemStruct = detailKey && scope[detailKey]?.itemInfo?.itemStruct;
+        if (itemStruct) {
+          if (itemStruct.desc) description = itemStruct.desc;
+          if (!author && itemStruct.author?.uniqueId) author = itemStruct.author.uniqueId;
+          if (!thumb && itemStruct.video) thumb = itemStruct.video.originCover || itemStruct.video.cover || "";
+          if (itemStruct.poi) {
+            poiName = itemStruct.poi.name || itemStruct.poi.title || poiName;
+            poiCity = itemStruct.poi.city || itemStruct.poi.address || poiCity;
+          }
+          (itemStruct.stickersOnItem || []).forEach((st) => {
+            (st.stickerText || []).forEach((t) => {
+              if (t && String(t).trim().length >= 3) extraLines.push(`📍 ${String(t).trim()}`);
+            });
+          });
+        }
+      } catch {}
+    }
 
     try {
       const tw = await fetch(
@@ -319,15 +433,16 @@ ipcMain.handle("relax:extractSocialUrl", async (_event, rawInput) => {
         const d = j && j.data;
         if (d) {
           if (d.title) {
-            description = d.title;
+            if (!description) description = d.title;
             if (!title) title = d.title.split("\n")[0].slice(0, 90);
           }
           if (!author && d.author) author = d.author.unique_id || "";
           if (!thumb) thumb = d.origin_cover || d.cover || "";
+          if (!videoStreamUrl && d.play && String(d.play).startsWith("http")) videoStreamUrl = d.play;
           const poi = d.poi_info || d.poi;
-          if (poi) {
+          if (poi && !poiName) {
             poiName = poi.poi_name || poi.name || poi.title || "";
-            poiCity = poi.city || "";
+            poiCity = poi.city || poiCity;
           }
         }
       }
@@ -343,8 +458,16 @@ ipcMain.handle("relax:extractSocialUrl", async (_event, rawInput) => {
         });
         if (er.ok) {
           const eh = await er.text();
+          const userM = eh.match(/class=["']UsernameText["'][^>]*>([^<]+)</i);
+          if (userM) author = stripHtml(userM[1]);
           const locM = eh.match(/class=["']Location["'][^>]*>([^<]+)</i);
           if (locM) poiName = stripHtml(locM[1]);
+          if (!poiName) {
+            const clM = eh.match(/"contentLocation"\s*:\s*\{[^}]*"name"\s*:\s*"([^"]+)"/i);
+            if (clM) poiName = stripHtml(clM[1]);
+          }
+          const imgM = eh.match(/class=["']EmbeddedMediaImage["'][^>]+src=["']([^"']+)["']/i);
+          if (imgM) thumb = stripHtml(imgM[1]);
           const capM = eh.match(/class=["']Caption["'][^>]*>([\s\S]*?)<\/div>/i);
           if (capM) {
             description = stripHtml(
@@ -357,38 +480,76 @@ ipcMain.handle("relax:extractSocialUrl", async (_event, rawInput) => {
         }
       } catch {}
     }
+
+    if (!description) {
+      try {
+        const botResp = await fetch(finalUrl, { headers: { "User-Agent": BOT_PREVIEW_UA } });
+        if (botResp.ok) {
+          const bh = await botResp.text();
+          const ogD = extractMeta(bh, "og:description");
+          const ogT = extractMeta(bh, "og:title");
+          if (!thumb) thumb = extractMeta(bh, "og:image");
+          const quoted = ogD.match(/:\s*["“]([\s\S]*)["”]\.?$/);
+          description = (quoted ? quoted[1] : ogD).trim();
+          if (!title && ogT) title = ogT;
+        }
+      } catch {}
+    }
   }
 
   if (sourceType === "YOUTUBE") {
-    const ym = finalUrl.match(/(?:youtu\.be\/|youtube\.com\/(?:shorts\/|watch\?v=|embed\/))([A-Za-z0-9_-]{11})/);
+    const ym = finalUrl.match(/(?:youtu\.be\/|youtube\.com\/(?:shorts\/|watch\?v=|embed\/|live\/))([A-Za-z0-9_-]{11})/);
     const watchUrl = ym ? `https://www.youtube.com/watch?v=${ym[1]}` : finalUrl;
     if (ym) thumb = `https://i.ytimg.com/vi/${ym[1]}/hqdefault.jpg`;
     try {
       const oe = await fetch(
-        `https://www.youtube.com/oembed?url=${encodeURIComponent(watchUrl)}&format=json`
+        `https://www.youtube.com/oembed?url=${encodeURIComponent(watchUrl)}&format=json`,
+        { headers: { "User-Agent": DESKTOP_UA } }
       );
       if (oe.ok) {
         const j = await oe.json();
-        title = j.title || "";
+        title = (j.title || "").replace(/\s*-\s*YouTube$/i, "").trim();
         author = j.author_name || "";
       }
     } catch {}
-    const sd = html.match(/"shortDescription":"((?:\\.|[^"\\])*)"/);
+
+    let ytHtml = html;
+    if (!ytHtml.includes("shortDescription")) {
+      try {
+        const yr = await fetch(watchUrl, {
+          headers: { "User-Agent": DESKTOP_UA, Cookie: "CONSENT=YES+1" }
+        });
+        if (yr.ok) ytHtml = (await yr.text()).slice(0, 700000);
+      } catch {}
+    }
+    const sd = ytHtml.match(/"shortDescription":"((?:\\.|[^"\\])*)"/);
     if (sd) {
       try {
         description = JSON.parse(`"${sd[1]}"`);
       } catch {}
     }
+    const locM = ytHtml.match(/"locationName":\{"simpleText":"((?:\\.|[^"\\])+)"/);
+    if (locM && !poiName) {
+      try {
+        poiName = JSON.parse(`"${locM[1]}"`);
+      } catch {}
+    }
+    const chRe = /"chapterRenderer":\{"title":\{"simpleText":"((?:\\.|[^"\\])+)"/g;
+    let cm;
+    while ((cm = chRe.exec(ytHtml)) !== null) {
+      try {
+        const ch = JSON.parse(`"${cm[1]}"`).trim();
+        if (ch.length >= 3 && ch.length <= 65 && !/^(intro|outro)$/i.test(ch)) {
+          extraLines.push(`📍 ${ch}`);
+        }
+      } catch {}
+    }
   }
 
-  if (!title && html) {
-    const ogt = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i);
-    if (ogt) title = stripHtml(ogt[1]);
-  }
-  if (!description && html) {
-    const ogd = html.match(/<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']/i);
-    if (ogd) description = stripHtml(ogd[1]);
-  }
+  if (!title && html) title = extractMeta(html, "og:title");
+  if (!description && html) description = extractMeta(html, "og:description") || extractMeta(html, "description");
+  if (!thumb && html) thumb = extractMeta(html, "og:image");
+  if (!videoStreamUrl && html) videoStreamUrl = extractMeta(html, "og:video:secure_url") || extractMeta(html, "og:video");
 
   return {
     resolvedUrl: finalUrl,
@@ -405,6 +566,7 @@ ipcMain.handle("relax:extractSocialUrl", async (_event, rawInput) => {
       .filter(Boolean)
       .join("\n"),
     thumbnailUrl: thumb,
+    videoStreamUrl,
     poiName,
     poiCity,
     explicitLat,
